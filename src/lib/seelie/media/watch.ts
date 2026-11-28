@@ -7,9 +7,11 @@ import type { VideoContent } from "@paribelle/pi-ai";
 
 import { runFfmpeg } from "@/lib/reels/ffmpeg";
 
+import { getCatalog } from "../catalog";
+import { generateContent, HELPER_MODEL } from "../gemini";
 import { mediaFolder, mediaPath, MediaError, videoFile } from "./files";
 import { resolveRef } from "./refs";
-import { makeWatchCopy } from "./render";
+import { makeWatchCopy, stillsAt } from "./render";
 
 /**
  * What the model watches and listens to. Video blocks in the transcript carry only a
@@ -69,13 +71,32 @@ export async function watchBlock(ref: string): Promise<VideoContent> {
 
 const exists = (file: string) => stat(file).then(() => true, () => false);
 
+/** Stills a model that can't watch video sees for a clip: evenly through it (or its stretch). */
+const STILLS_PER_CLIP = 6;
+
+/** A clip as stills (JPEG, base64), for a model that sees pictures but not video. Null for a sound. */
+export async function clipStills(ref: string, count = STILLS_PER_CLIP): Promise<{ at: number[]; data: string[] } | null> {
+  const m = WATCH_REF.exec(ref.trim());
+  if (!m) return null;
+  const [, base, fromText, toText] = m;
+  const media = await resolveRef(base, { chatImages: async () => [], workDir: await mediaFolder("cache") });
+  if (media.kind !== "video") return null;
+  const from = fromText ? Number(fromText) : 0;
+  const to = Math.max(from + 0.1, toText ? Number(toText) : (media.duration ?? from + 1));
+  const step = (to - from) / count;
+  const at = Array.from({ length: count }, (_, i) => Math.round((from + step * (i + 0.5)) * 10) / 10);
+  const frames = await stillsAt(media.file, at, 768);
+  return { at, data: frames.map((f) => f.toString("base64")) };
+}
+
 /**
  * The transcript as one turn sends it: the latest few video blocks carry their bytes
  * (made from their refs when the transcript only kept the ref), older ones go empty,
  * which pi-ai turns into a line naming the ref. `cache` keeps bytes across the turns of
- * one run.
+ * one run. A model that can't watch video (Codex) gets the latest clips as stills instead.
  */
-export async function hydrateVideos(messages: AgentMessage[], cache: Map<string, string>): Promise<AgentMessage[]> {
+export async function hydrateVideos(messages: AgentMessage[], cache: Map<string, string>, opts: { watch: boolean } = { watch: true }): Promise<AgentMessage[]> {
+  if (!opts.watch) return clipsAsStills(messages, cache);
   const spots: { m: number; b: number }[] = [];
   messages.forEach((message, m) => {
     if (!("role" in message) || (message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") return;
@@ -109,4 +130,90 @@ export async function hydrateVideos(messages: AgentMessage[], cache: Map<string,
     );
     return { ...message, content } as AgentMessage;
   });
+}
+
+/** Video blocks as stills and a line, for a model that sees pictures but not video. */
+async function clipsAsStills(messages: AgentMessage[], cache: Map<string, string>): Promise<AgentMessage[]> {
+  const refs: string[] = [];
+  for (const message of messages) {
+    if (!("role" in message) || (message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") continue;
+    for (const block of message.content) if (block.type === "video" && block.ref) refs.push(block.ref);
+  }
+  if (!refs.length) return messages;
+  const recent = new Set(refs.slice(-KEEP_WATCHING));
+  const stills = new Map<string, { at: number[]; data: string[] } | null>();
+  for (const ref of recent) {
+    const key = `stills:${ref}`;
+    const hit = cache.get(key);
+    if (hit) {
+      stills.set(ref, JSON.parse(hit) as { at: number[]; data: string[] });
+      continue;
+    }
+    const made = WATCH_REF.test(ref) ? await clipStills(ref).catch(() => null) : null;
+    stills.set(ref, made);
+    if (made) cache.set(key, JSON.stringify(made));
+  }
+
+  return messages.map((message) => {
+    if (!("role" in message) || (message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") return message;
+    if (!message.content.some((b) => b.type === "video")) return message;
+    const content = message.content.flatMap((block) => {
+      if (block.type !== "video") return [block];
+      const ref = block.ref ?? "a clip";
+      if (block.mimeType.startsWith("audio/")) return [{ type: "text" as const, text: `(${ref} is a sound: you can't hear it yourself; video_watch has it listened to and described.)` }];
+      const s = block.ref && recent.has(block.ref) ? stills.get(block.ref) : null;
+      if (!s) return [{ type: "text" as const, text: `(${ref}: a clip. Look at it with video_watch: stills, and its motion and sound described.)` }];
+      return [
+        { type: "text" as const, text: `(${ref} as ${s.data.length} stills, at ${s.at.join(", ")} s. For sharper stills at chosen seconds, or its motion and sound described, use video_watch.)` },
+        ...s.data.map((data) => ({ type: "image" as const, data, mimeType: "image/jpeg" })),
+      ];
+    });
+    return { ...message, content } as AgentMessage;
+  });
+}
+
+const heardCache = new Map<string, string>();
+
+/**
+ * Gemini watches and listens to a clip or sound and describes it, for a reply on a model
+ * that can't (Codex): what happens, the motion and cuts, on-screen text, and the sound.
+ * Null when no account serves Gemini Flash or it fails.
+ */
+export async function describeClip(ref: string, signal: AbortSignal): Promise<string | null> {
+  const key = ref.trim();
+  const hit = heardCache.get(key);
+  if (hit) return hit;
+  const models = (await getCatalog().catch(() => null))?.models ?? [];
+  if (!models.some((m) => m.id === HELPER_MODEL)) return null;
+  try {
+    const clip = await watchBlock(key);
+    const sound = clip.mimeType.startsWith("audio/");
+    const res = await generateContent(
+      HELPER_MODEL,
+      {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { inlineData: { mimeType: clip.mimeType, data: clip.data } },
+              {
+                text: sound
+                  ? "Describe this sound for someone who can't hear it: speech written out word for word (Hindi in Roman letters), the music (genre, mood, tempo in BPM if you can, instruments, where it builds and peaks), effects and silences, with times as m:ss."
+                  : "Describe this clip for someone who sees only a few stills of it: what happens moment by moment with times as m:ss, the people and the garments (colour, embroidery, neckline, sleeves, fit, how it moves), the camera and the cuts, on-screen text word for word, and the sound (speech written out, music mood and tempo, where it peaks). Facts only, no opinions.",
+              },
+            ],
+          },
+        ],
+      },
+      { signal, timeoutMs: 180_000 },
+    );
+    if (!res.text) return null;
+    if (heardCache.size > 50) heardCache.delete(heardCache.keys().next().value!);
+    heardCache.set(key, res.text);
+    return res.text;
+  } catch (err) {
+    if (signal.aborted) throw err;
+    console.warn("[seelie] Gemini describing", key, err instanceof Error ? err.message : err);
+    return null;
+  }
 }

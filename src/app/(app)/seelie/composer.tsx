@@ -215,7 +215,9 @@ export function Composer({ disabled, onOpenSettings }: { disabled?: string | nul
     });
   }
 
-  const usage = usageFor(limits, model?.provider ?? null);
+  // Auto shows the limits of the account it runs on.
+  const runsOn = model?.provider === "auto" ? (catalog?.models.find((m) => m.id === catalog.auto?.model) ?? null) : model;
+  const usage = usageFor(limits, runsOn?.provider ?? null);
   const context = model ? contextFor(messages, model.contextWindow, model.name) : null;
   const textarea = (
     <textarea

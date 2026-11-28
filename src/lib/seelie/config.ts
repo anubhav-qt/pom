@@ -37,6 +37,17 @@ export class SeelieOfflineError extends Error {
   }
 }
 
-/** A new chat's model and thinking level until someone picks others. */
-export const DEFAULT_MODEL = "gemini-3.8-flash-high";
-export const DEFAULT_THINKING = "high";
+/** The daily driver: what Auto (a new chat's default) runs each reply on. */
+export const DEFAULT_MODEL = "gpt-6.1-terra";
+export const DEFAULT_THINKING = "medium";
+
+/** What Auto runs on: the first a connected account serves (Codex first, then Gemini). */
+export const AUTO_CANDIDATES: readonly { model: string; thinking: string }[] = [
+  { model: DEFAULT_MODEL, thinking: DEFAULT_THINKING },
+  { model: "gpt-6-sol", thinking: "medium" },
+  { model: "gemini-3.8-flash-high", thinking: "high" },
+  { model: "gemini-3.8-flash", thinking: "high" },
+];
+
+/** Gemini Flash, for the sub-calls only Gemini does (a clip's sound, voice typing) and as the backup for the rest. */
+export const GEMINI_HELPER_MODEL = "gemini-3.8-flash-high";

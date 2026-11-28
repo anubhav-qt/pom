@@ -6,7 +6,6 @@ import { and, eq, or, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { catalogImages, channelAccounts, channelListings, products } from "@/db/schema";
 
-import { IMAGE_MODEL } from "../gemini";
 import { assetSummary, getAsset, MediaError, saveAsset } from "../media/files";
 import { budgetLine, CapError, imageBudget, makeImage, type ImageBudget } from "../studio/budget";
 import { colourCheck, compareSheet, detailCrop, garmentMask, type DetailPair } from "../studio/check";
@@ -482,7 +481,7 @@ async function shoot(a: P, ctx: ToolContext) {
         source: "photoshoot",
         chatId: ctx.chatId,
         userId: ctx.user.id,
-        meta: { shoot: s.id, look: look.id, attempt: n, prompt, templates, refs: sent, size, aspect, model: IMAGE_MODEL },
+        meta: { shoot: s.id, look: look.id, attempt: n, prompt, templates, refs: sent, size, aspect, model: made.model },
       });
       ctx.progress(`Checking ${look.id}…`);
       const result = await decode(made.bytes);
@@ -781,7 +780,7 @@ async function cast(a: P, ctx: ToolContext) {
         source: "photoshoot",
         chatId: ctx.chatId,
         userId: ctx.user.id,
-        meta: { persona: a.name ?? null, prompt, templates: templateVersion(), size, model: IMAGE_MODEL },
+        meta: { persona: a.name ?? null, prompt, templates: templateVersion(), size, model: made.model },
       });
       const r = await decode(made.bytes);
       return {
@@ -802,7 +801,7 @@ async function shootSummary(a: P) {
   if (!s) return `Shoot ${a.shoot ?? "?"}`;
   const looks = looksToShoot(s, a.lookIds);
   const b = await imageBudget().catch(() => null);
-  const left = !b ? "" : b.blockedUntil ? `; none left until about ${clock(b.blockedUntil)} IST, so they'd wait` : `; about ${b.left} of ~${b.capacity} left${b.left < looks.length ? `, so ${looks.length - b.left} would wait` : ""}`;
+  const left = !b ? "" : b.codex ? "; gpt-image-2 makes them" : b.blockedUntil ? `; none left until about ${clock(b.blockedUntil)} IST, so they'd wait` : `; about ${b.left} of ~${b.capacity} left${b.left < looks.length ? `, so ${looks.length - b.left} would wait` : ""}`;
   return `${s.title}: ${plural(looks.length, "image")}${left}. ${looks.map((l) => (a.size ? lookLine({ ...l, brief: { ...l.brief, size: a.size } }) : lookLine(l))).join(", ")}`;
 }
 
@@ -810,7 +809,7 @@ export const photoshoot = defineTool({
   name: "photoshoot",
   label: "Photoshoot",
   description: [
-    "Product photoshoots with the image model (Gemini 3.1 Flash Image): the ONLY way to make new pictures, so the only tool that spends the image budget (about 9 images per ~5 h per account; budget shows it).",
+    "Product photoshoots with the image model (gpt-image-2 through the ChatGPT account when one is connected; Gemini 3.1 Flash Image as the backup, about 9 images per ~5 h per Antigravity account; budget shows which): the ONLY way to make new pictures.",
     "Everything else is free code. Order: gather -> zoom -> spec -> plan -> shoot -> check -> fix (photo_edit) or retake -> choose.",
     "gather: every photo of the product as assets: product (OMS SKU, product id, Amazon seller SKU or ASIN: the OMS photo and every Amazon catalogue view), store (paribelle.in product), refs (chat:/asset: photos); garment names it (default the SKU). Shows them all.",
     "zoom: crops (ref + box) shown large, saved nowhere: look closely at prints, borders, embroidery, neckline, cuffs.",

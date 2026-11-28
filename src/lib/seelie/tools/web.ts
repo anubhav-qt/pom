@@ -1,11 +1,18 @@
 import "server-only";
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { Type } from "@paribelle/pi-ai";
 
 import { youtubeId } from "@/lib/reels/songs";
 import { runYtDlp, YtDlpError } from "@/lib/reels/ytdlp";
 
+import { getCatalog } from "../catalog";
+import { codexText, quickText } from "../codex";
 import { GeminiError, generateContent, HELPER_MODEL, todayLine } from "../gemini";
+import { stillsAt } from "../media/render";
 import { fetchPublic } from "./images";
 import { defineTool, ToolError } from "./types";
 import { optional, StringEnum } from "./util";
@@ -28,7 +35,7 @@ export const webSearch = defineTool({
   name: "web_search",
   label: "Search the web",
   description: [
-    "Search the web with Google and get an answer written from the results, with its sources.",
+    "Search the web and get an answer written from the results, with its sources.",
     "For what you don't know or what changes: trends, songs going viral on Reels, festivals and sale dates, competitors, how-tos, facts to check.",
     "Ask one clear question per call, with the detail that matters (place, time, platform). fetch_url reads a source in full.",
   ].join(" "),
@@ -39,20 +46,13 @@ export const webSearch = defineTool({
   summary: (a) => a.query.slice(0, 120),
   async execute(a, ctx) {
     return outside(async () => {
-      const res = await generateContent(
-        HELPER_MODEL,
+      // ChatGPT's web search when a Codex account is connected, Google's (Gemini) as the backup.
+      const res = await quickText(
         {
-          systemInstruction: {
-            parts: [
-              {
-                text: `${todayLine()} You research for PariBelle, an Indian women's ethnic-wear label. Search the web and answer from what you find: specific names, numbers and dates, newest first when it's about trends. Say when the results don't settle something. No preamble.`,
-              },
-            ],
-          },
-          contents: [{ role: "user", parts: [{ text: `${todayLine()}\n\n${a.query}` }] }],
-          tools: [{ googleSearch: {} }],
+          system: `${todayLine()} You research for PariBelle, an Indian women's ethnic-wear label. Search the web and answer from what you find: specific names, numbers and dates, newest first when it's about trends. Say when the results don't settle something. No preamble.`,
+          text: `${todayLine()}\n\n${a.query}`,
         },
-        { signal: ctx.signal, timeoutMs: 90_000 },
+        { signal: ctx.signal, timeoutMs: 120_000, webSearch: true },
       );
       if (!res.text) throw new ToolError("The search gave no answer. Ask it differently.");
       return {
@@ -221,7 +221,7 @@ export const youtube = defineTool({
   label: "YouTube",
   description: [
     "YouTube: search finds videos (title, channel, length, views); add 'shorts' or 'reel' to the query for short-form.",
-    "info: one video's details (description, chapters, tags, date). watch: Gemini watches and listens to a video and answers `question`",
+    "info: one video's details (description, chapters, tags, date). watch: a model watches the video (and listens, when Gemini is connected) and answers `question`",
     "(a song's mood, tempo and where the hook is, a trend's editing style, what a reference edit does); from/to (seconds) for a part of a long video.",
     "To add a song from YouTube to the library, use the songs tool.",
   ].join(" "),
@@ -279,6 +279,8 @@ export const youtube = defineTool({
       }
 
       const question = a.question?.trim() || "Describe this video: what happens, how it's shot and edited (pace, cuts, text, transitions), and what the audio is (music, mood, tempo, where it peaks).";
+      // Without Gemini (no Antigravity account), Codex looks at stills from a small copy.
+      if (!(await geminiServes())) return watchWithCodex(id, question, a.from, a.to, ctx.signal);
       const res = await generateContent(
         HELPER_MODEL,
         {
@@ -304,3 +306,47 @@ export const youtube = defineTool({
     });
   },
 });
+
+/** Whole seconds as m:ss. */
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+async function geminiServes() {
+  const models = (await getCatalog().catch(() => null))?.models ?? [];
+  return models.some((m) => m.id === HELPER_MODEL);
+}
+
+/** A YouTube video for Codex: a small copy's stills (and its details), since Codex can't watch video or hear it. */
+async function watchWithCodex(id: string, question: string, from: number | undefined, to: number | undefined, signal: AbortSignal) {
+  const dir = await mkdtemp(join(tmpdir(), "seelie-yt-"));
+  try {
+    const file = join(dir, "clip.mp4");
+    const section = from !== undefined || to !== undefined ? ["--download-sections", `*${from ?? 0}-${to ?? "inf"}`] : [];
+    const info = JSON.parse(
+      await runYtDlp(["-J", "--no-playlist", "--no-simulate", "-f", "worst[ext=mp4][height>=240]/worst[ext=mp4]/worst", ...section, "-o", file, watchUrl(id)], { signal, timeoutMs: 240_000 }),
+    ) as YtEntry;
+    const length = Math.max(1, (to ?? info.duration ?? 60) - (from ?? 0));
+    const start = section.length ? 0 : (from ?? 0);
+    const at = Array.from({ length: 8 }, (_, i) => Math.round((start + (length * (i + 0.5)) / 8) * 10) / 10);
+    const frames = await stillsAt(file, at, 768).catch(() => [] as Buffer[]);
+    if (!frames.length) throw new ToolError("Couldn't take stills from that video.");
+    const shift = section.length ? (from ?? 0) : 0;
+    const res = await codexText(
+      {
+        text: [
+          `${todayLine()} ${question} Give times as m:ss.`,
+          `These are ${frames.length} stills from the YouTube video "${info.title ?? id}" by ${info.channel ?? info.uploader ?? "?"}, at ${at.map((t) => clock(Math.round(t + shift))).join(", ")}.`,
+          "You can't hear it: say what the stills and the description below show, and say plainly that the sound wasn't heard.",
+          info.description ? `Description: ${info.description.slice(0, 2000)}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        images: frames.map((f) => ({ mimeType: "image/jpeg", data: f.toString("base64") })),
+      },
+      { signal, timeoutMs: 180_000, effort: "medium" },
+    );
+    if (!res.text) throw new ToolError("No answer came back about that video.");
+    return { text: res.text, data: { url: watchUrl(id), watchedAs: "stills (the sound wasn't heard)" } };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}

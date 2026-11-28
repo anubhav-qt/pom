@@ -7,7 +7,7 @@ import { db } from "@/db";
 import { seelieChats, seelieMessages } from "@/db/schema";
 
 import { contextTokens } from "./context";
-import { generateContent, HELPER_MODEL } from "./gemini";
+import { quickText } from "./codex";
 import type { ChatMessage } from "./types";
 
 /**
@@ -88,11 +88,7 @@ export async function compactIfLong(chatId: string, contextWindow: number, signa
   ]
     .filter(Boolean)
     .join("\n\n");
-  const { text } = await generateContent(
-    HELPER_MODEL,
-    { systemInstruction: { parts: [{ text: INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: input }] }] },
-    { signal, timeoutMs: 180_000 },
-  );
+  const { text } = await quickText({ system: INSTRUCTION, text: input }, { signal, timeoutMs: 180_000, effort: "medium" });
   const summary = text.trim();
   if (!summary) return false;
   // Only if nobody compacted it meanwhile.

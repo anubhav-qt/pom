@@ -7,7 +7,8 @@ import { MAX_VOICE_BYTES, transcribe } from "@/lib/seelie/voice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 90;
+// ChatGPT (up to 45 s), Romanising (30 s) and the Gemini backup all fit.
+export const maxDuration = 180;
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
   } catch (err) {
     if (request.signal.aborted) return bad("Cancelled", 499);
     const status = err instanceof GeminiError && err.status === 429 ? 429 : 502;
-    const message = status === 429 ? "The Gemini account's limit is used up for now." : "Gemini couldn't write that out.";
+    const message = status === 429 ? "The voice limit is used up for now." : "Couldn't write that out. Try again.";
     console.warn("[seelie] voice:", err instanceof Error ? err.message : err);
     return bad(message, status);
   }
