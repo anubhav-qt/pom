@@ -21,7 +21,7 @@ import { and, asc, eq, inArray, isNull, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { seelieAssets, seelieChats, seelieMessages, seelieRuns, seelieToolCalls, users, type User } from "@/db/schema";
 
-import { effectiveThinking, getCatalog, resolveModel } from "./catalog";
+import { AUTO_MODEL, effectiveThinking, getCatalog, resolveModel } from "./catalog";
 import { DEFAULT_THINKING, requireSeelieConfig } from "./config";
 import { summarySection } from "./compact";
 import { HELPER_MAX_CALLS, helperModel, helperSection, helpersReport, helpersSection, helpersTool, type HelperJob } from "./helpers";
@@ -875,7 +875,7 @@ async function runHelper(
     sessionId: `${run.chatId}:${scope.parent}:${scope.helper}`,
     toolExecution: "parallel",
     beforeToolCall: (ctx, s) => beforeToolCall(run, scopedId(scope, ctx.toolCall.id), s, scope),
-    transformContext: (messages) => hydrateVideos(messages, run.watchCache),
+    transformContext: (messages) => hydrateVideos(messages, run.watchCache, { watch: pick.model.input.includes("video") }),
   });
   agent.subscribe(async (event) => {
     if (event.type === "message_end") {
@@ -999,9 +999,10 @@ export async function startRun(user: User, input: StartRunInput): Promise<Starte
   const model = await resolveModel(modelId);
   if (!model) throw new SeelieRunError(`${modelId} isn't available from the connected accounts.`, 409);
   if (images.length > 0 && !model.input.includes("image")) {
-    throw new SeelieRunError(`${model.name} can't see images. Pick another model or send text only.`);
+    throw new SeelieRunError(`${model.name} can't see images. Pick Auto or send text only.`);
   }
-  const thinking = effectiveThinking(model, input.thinking ?? DEFAULT_THINKING);
+  // Auto runs at its own level; a picked model at the one picked.
+  const thinking = effectiveThinking(model, modelId === AUTO_MODEL && catalog.auto ? catalog.auto.thinking : (input.thinking ?? DEFAULT_THINKING));
 
   // The chat: an existing one of this user's, or a new one.
   let chatId = input.chatId ?? null;
@@ -1111,6 +1112,9 @@ export async function startRun(user: User, input: StartRunInput): Promise<Starte
     helpersSection(),
     planSection(),
     MENTION_NOTE,
+    run.canWatch
+      ? ""
+      : "Clips: you see pictures but not video or sound. Attached clips and drafts come to you as stills; video_watch gives sharper stills at chosen seconds and, when Gemini is connected, its moment-by-moment account of the motion, on-screen text and sound. Never say a clip is unviewable: look at its stills.",
     input.routine ? routineSection(input.routine) : "",
     compacted ? summarySection(compacted.summary) : "",
   ]
@@ -1131,7 +1135,7 @@ export async function startRun(user: User, input: StartRunInput): Promise<Starte
     toolExecution: "parallel",
     beforeToolCall: (ctx, signal) => beforeToolCall(run, ctx.toolCall.id, signal),
     // Clips the model watches go with each turn as bytes; the chat keeps only their refs.
-    transformContext: (messages) => hydrateVideos(messages, run.watchCache),
+    transformContext: (messages) => hydrateVideos(messages, run.watchCache, { watch: run.canWatch }),
   });
   run.agent.subscribe(onEvent(run, toolMap, prompt));
   registry.set(run.id, run);

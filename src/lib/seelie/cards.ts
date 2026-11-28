@@ -234,8 +234,9 @@ export async function approvalCard(chatId: string, tool: string, rawArgs: unknow
         images: looks.length,
         left: budget ? budget.left : null,
         capacity: budget ? budget.capacity : null,
-        comesBack: budget?.blockedUntil ?? (budget && budget.left < looks.length ? budget.resetAt : null),
+        comesBack: budget?.blockedUntil ?? (budget && !budget.codex && budget.left < looks.length ? budget.resetAt : null),
         blocked: !!budget?.blockedUntil,
+        codex: !!budget?.codex,
       };
     }
 

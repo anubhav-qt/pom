@@ -238,6 +238,8 @@ export type ApprovalCard =
       /** When the image budget is back (ISO), if it runs out. */
       comesBack: string | null;
       blocked: boolean;
+      /** gpt-image-2 (the ChatGPT account) makes them: no 5-hour window applies. */
+      codex?: boolean;
     };
 
 /** What the owner may change on an approval before saying yes. */

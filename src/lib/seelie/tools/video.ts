@@ -34,7 +34,7 @@ import { stillsAt } from "../media/render";
 import { describeJob, renderQueue, stopRender } from "../media/renderer";
 import { contactSheet } from "../media/sheet";
 import { PALETTE, templateDocs } from "../media/templates";
-import { WATCH_MAX_SECONDS, WATCH_REF, watchBlock } from "../media/watch";
+import { describeClip, WATCH_MAX_SECONDS, WATCH_REF, watchBlock } from "../media/watch";
 import { fetchPublic, toJpeg } from "./images";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { optional, plural, StringEnum } from "./util";
@@ -330,6 +330,15 @@ export const videoWatch = defineTool({
         const ref = await pinned(raw);
         const base = ref.split("#")[0];
         const still = a.times?.length || !ctx.canWatch || base.startsWith("chat:") || base === "brand:endcard" || !WATCH_REF.test(ref);
+        // A model that can't watch (Codex) gets stills, and Gemini's account of the motion and sound when it's connected.
+        // A sound has no stills, so Gemini listens to it even when seconds were picked.
+        const sound = !ctx.canWatch && WATCH_REF.test(ref) ? await isSound(ref) : false;
+        const heard = !ctx.canWatch && WATCH_REF.test(ref) && (sound || !a.times?.length) ? await describeClip(ref, ctx.signal) : null;
+        if (heard) notes.push(`${ref}, watched and heard by Gemini for you:\n${heard}`);
+        if (sound) {
+          if (!heard) notes.push(`${ref} is a sound and can't be heard on this model (Gemini, which listens for you, isn't connected or didn't answer).`);
+          continue;
+        }
         if (still) {
           const s = await stillsOf(ref, a.times, ctx);
           images.push(...s.images);
@@ -709,3 +718,11 @@ export const videoLibrary = defineTool({
     });
   },
 });
+
+/** True when a watchable ref is a sound (a song, an audio asset), not a clip. */
+async function isSound(ref: string) {
+  const base = ref.split("#")[0];
+  if (base.startsWith("song:")) return true;
+  const m = await resolveRef(base, { chatImages: async () => [], workDir: await mediaFolder("cache") }).catch(() => null);
+  return m?.kind === "audio";
+}

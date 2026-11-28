@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { seelieChats } from "@/db/schema";
 
-import { generateContent, HELPER_MODEL } from "./gemini";
+import { quickText } from "./codex";
 
 /**
  * Seelie names its chats. A new chat shows the start of its first message at once;
@@ -52,14 +52,7 @@ async function suggestTitle(input: { message: string; attachments: string | null
     ...(input.reply ? [`Seelie: ${input.reply.slice(0, 3000)}`] : []),
   ];
   try {
-    const { text } = await generateContent(
-      HELPER_MODEL,
-      {
-        systemInstruction: { parts: [{ text: INSTRUCTION }] },
-        contents: [{ role: "user", parts: [{ text: lines.join("\n\n") }] }],
-      },
-      { signal: new AbortController().signal, timeoutMs: 30_000 },
-    );
+    const { text } = await quickText({ system: INSTRUCTION, text: lines.join("\n\n") }, { signal: new AbortController().signal, timeoutMs: 45_000 });
     return clean(text);
   } catch (err) {
     console.warn("[seelie] naming the chat failed:", err instanceof Error ? err.message : err);

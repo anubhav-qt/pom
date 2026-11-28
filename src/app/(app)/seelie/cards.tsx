@@ -189,7 +189,9 @@ function whyLine(card: Card): string {
     case "shoot":
       return card.blocked
         ? `No images left until about ${card.comesBack ? when(card.comesBack) : "later"}: the looks will wait.`
-        : `Uses ${card.images} of the ${card.left ?? "?"} images left now (of ~${card.capacity ?? "?"} per 5 hours).`;
+        : card.codex
+          ? `Uses ${card.images} image${card.images === 1 ? "" : "s"} from the ChatGPT account.`
+          : `Uses ${card.images} of the ${card.left ?? "?"} images left now (of ~${card.capacity ?? "?"} per 5 hours).`;
   }
 }
 

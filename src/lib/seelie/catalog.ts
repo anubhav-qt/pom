@@ -4,7 +4,7 @@ import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from "@paribell
 import { getSupportedThinkingLevels } from "@paribelle/pi-ai";
 
 import { availableModels, modelDefinitions, type ModelDefinition } from "./cliproxy";
-import { DEFAULT_MODEL, DEFAULT_THINKING, requireSeelieConfig } from "./config";
+import { AUTO_CANDIDATES, DEFAULT_MODEL, DEFAULT_THINKING, requireSeelieConfig } from "./config";
 
 /**
  * The models Seelie can use: whatever the connected accounts serve (CLIProxyAPI's
@@ -27,7 +27,22 @@ export type SeelieModel = {
   video: boolean;
 };
 
-export type Catalog = { models: SeelieModel[]; defaultModel: string; defaultThinking: ModelThinkingLevel };
+/**
+ * Auto: the picker's first choice and a new chat's default. Each reply runs on the daily
+ * driver (GPT 6.1 Terra at medium thinking, through Codex) and the work that needs another
+ * model goes to it by itself: pictures to the image model (gpt-image-2, Nano Banana as the
+ * backup), a clip's sound and motion to Gemini when an Antigravity account is connected,
+ * web search to whichever account answers. With no Codex account it runs on Gemini.
+ */
+export const AUTO_MODEL = "auto";
+
+export type Catalog = {
+  models: SeelieModel[];
+  defaultModel: string;
+  defaultThinking: ModelThinkingLevel;
+  /** What Auto runs each reply on right now (null when no connected account serves a chat model). */
+  auto: { model: string; name: string; thinking: ModelThinkingLevel } | null;
+};
 
 const TTL_MS = 60_000;
 const THINKING_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -36,13 +51,24 @@ type Loaded = { at: number; models: Map<string, Model<Api>>; catalog: Catalog };
 let cached: Loaded | null = null;
 let inflight: Promise<Loaded> | null = null;
 
+/** The channels CLIProxyAPI keeps model definitions under (its /v1/models calls Codex's models "openai"). */
+const CHANNELS = ["codex", "antigravity", "claude", "gemini"];
+
 function apiFor(id: string, channel: string): { api: Api; path: string } {
   const lower = id.toLowerCase();
   if (lower.startsWith("gemini")) return { api: "google-generative-ai", path: "/v1beta" };
   // The Anthropic SDK appends /v1/messages itself.
   if (lower.startsWith("claude")) return { api: "anthropic-messages", path: "" };
-  if (channel === "codex" || lower.includes("codex") || /^gpt-5/.test(lower)) return { api: "openai-responses", path: "/v1" };
+  // Codex serves the Responses API (reasoning effort, pictures, tool calls).
+  // GPT-5 and later take the Responses API whichever channel serves them.
+  if (channel === "codex" || lower.includes("codex") || /^gpt-([5-9]|\d{2,})/.test(lower)) return { api: "openai-responses", path: "/v1" };
   return { api: "openai-completions", path: "/v1" };
+}
+
+/** Image generators (they answer with pictures) and models that aren't for chatting. */
+function notForChat(id: string, def: ModelDefinition | undefined) {
+  if (def?.supportedOutputModalities?.includes("image")) return true;
+  return /(^|-)image(-|$)|^gpt-image|^codex-auto-review$/i.test(id);
 }
 
 /**
@@ -75,21 +101,20 @@ function titleFromId(id: string) {
 async function load(): Promise<Loaded> {
   const config = requireSeelieConfig();
   const listed = await availableModels();
-  const channels = [...new Set(listed.map((m) => m.owned_by).filter(Boolean))];
+  // /v1/models says "openai" for Codex's models, whose definitions (image input, thinking
+  // levels, context) are kept under "codex": every channel's definitions are read.
+  const channels = [...new Set([...CHANNELS, ...listed.map((m) => m.owned_by).filter(Boolean)])];
   const definitions = new Map<string, ModelDefinition>();
-  await Promise.all(
-    channels.map(async (channel) => {
-      const defs = await modelDefinitions(channel).catch(() => []);
-      for (const def of defs) if (!definitions.has(def.id)) definitions.set(def.id, def);
-    }),
-  );
+  const lists = await Promise.all(channels.map((channel) => modelDefinitions(channel).catch(() => [] as ModelDefinition[])));
+  for (const defs of lists) for (const def of defs) if (!definitions.has(def.id)) definitions.set(def.id, def);
 
   const models = new Map<string, Model<Api>>();
   const infos: SeelieModel[] = [];
-  for (const { id, owned_by: channel } of listed) {
+  for (const { id, owned_by } of listed) {
     const def = definitions.get(id);
+    const channel = owned_by === "openai" ? "codex" : owned_by;
     // Image generators answer with pictures, not the text and tool calls Seelie runs on.
-    if (def?.supportedOutputModalities?.includes("image")) continue;
+    if (notForChat(id, def)) continue;
     if (models.has(id)) continue;
     const { api, path } = apiFor(id, channel);
     const { reasoning, map } = thinkingMap(def);
@@ -123,11 +148,26 @@ async function load(): Promise<Loaded> {
   }
 
   infos.sort((a, b) => (a.id === DEFAULT_MODEL ? -1 : b.id === DEFAULT_MODEL ? 1 : a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name)));
-  const defaultModel = models.has(DEFAULT_MODEL) ? DEFAULT_MODEL : (infos[0]?.id ?? DEFAULT_MODEL);
+  const pick = AUTO_CANDIDATES.find((c) => models.has(c.model)) ?? (infos[0] ? { model: infos[0].id, thinking: DEFAULT_THINKING } : null);
+  const picked = pick ? models.get(pick.model) : undefined;
+  const auto = pick && picked ? { model: pick.model, name: picked.name, thinking: effectiveThinking(picked, pick.thinking) } : null;
+  // Auto heads the picker. It sees pictures whatever it runs on (clips go to it as stills).
+  if (auto && picked) {
+    infos.unshift({
+      id: AUTO_MODEL,
+      name: "Auto",
+      description: `${auto.name} at ${auto.thinking} thinking for every reply; pictures, clips and searches go to the model made for them by themselves.`,
+      provider: "auto",
+      thinkingLevels: [],
+      contextWindow: picked.contextWindow,
+      images: true,
+      video: picked.input.includes("video"),
+    });
+  }
   return {
     at: Date.now(),
     models,
-    catalog: { models: infos, defaultModel, defaultThinking: DEFAULT_THINKING },
+    catalog: { models: infos, defaultModel: AUTO_MODEL, defaultThinking: auto?.thinking ?? (DEFAULT_THINKING as ModelThinkingLevel), auto },
   };
 }
 
@@ -143,8 +183,12 @@ export async function getCatalog(force = false): Promise<Catalog> {
   return (await current(force)).catalog;
 }
 
-/** pi's model object for an id, or null when no connected account serves it. */
+/** pi's model object for an id (for Auto, what Auto runs on now), or null when no connected account serves it. */
 export async function resolveModel(id: string): Promise<Model<Api> | null> {
+  if (id === AUTO_MODEL) {
+    const auto = (await current()).catalog.auto ?? (await current(true)).catalog.auto;
+    return auto ? resolveModel(auto.model) : null;
+  }
   const state = await current();
   return state.models.get(id) ?? (await current(true)).models.get(id) ?? null;
 }

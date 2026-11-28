@@ -103,6 +103,8 @@ export function helpersReport(states: HelperState[]) {
  * when no account serves it. The tier becomes the nearest thinking level the model takes.
  */
 export async function helperModel(tier: string, fallback: Model<Api>): Promise<{ model: Model<Api>; thinking: ModelThinkingLevel }> {
+  // A reply on Codex keeps its helpers on Codex (the same model, at the tier's level).
+  if (fallback.provider === "codex") return { model: fallback, thinking: effectiveThinking(fallback, tier) };
   const catalog = await getCatalog().catch(() => null);
   const suffix = (id: string) => (id === HELPER_FAMILY ? "" : id.slice(HELPER_FAMILY.length + 1));
   const flash = (catalog?.models ?? [])

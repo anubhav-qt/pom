@@ -1,6 +1,6 @@
 import "server-only";
 
-import { DEFAULT_MODEL, requireSeelieConfig } from "./config";
+import { GEMINI_HELPER_MODEL, requireSeelieConfig } from "./config";
 
 /**
  * One-off Gemini calls outside the chat loop, straight to CLIProxyAPI's Gemini route:
@@ -10,7 +10,7 @@ import { DEFAULT_MODEL, requireSeelieConfig } from "./config";
  */
 
 /** Text, search and YouTube sub-calls. */
-export const HELPER_MODEL = DEFAULT_MODEL;
+export const HELPER_MODEL = GEMINI_HELPER_MODEL;
 /** Nano Banana 2, the image model the Antigravity account serves. */
 export const IMAGE_MODEL = "gemini-3.1-flash-image";
 
