@@ -1,6 +1,6 @@
 import "server-only";
 
-import { Type } from "@paribelle/pi-ai";
+import { Type, type Static } from "@paribelle/pi-ai";
 import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/db";
@@ -522,35 +522,19 @@ const NewProduct = Type.Object({
   hsnCode: Type.Optional(Type.String()),
 });
 
-export const storeCreateProducts = defineTool({
-  name: "store_create_products",
-  label: "Add products to paribelle.in",
-  description: [
-    "Create products on paribelle.in, like the store's Add product page: one product per design, with Colour and/or Size variants",
-    "(each with its SKU, price, MRP, stock and, per colour, its photos), photos (cover first), category, description and attributes.",
-    "Photos given as Amazon or other URLs, or chat:N, are uploaded to the store's own image host first. New products are drafts unless status is active.",
-    "GST and the product's shown price (lowest variant price, highest MRP) are worked out. Store convention for items brought over from Amazon:",
-    "variant SKU = the Amazon seller SKU, stock = Amazon's quantity but at least 5, category Kurtis.",
-  ].join(" "),
-  parameters: Type.Object({ products: Type.Array(NewProduct, { minItems: 1, maxItems: 50 }) }),
-  kind: "store",
-  ownerOnly: true,
-  enabled,
-  summary: (a) =>
-    `Add ${plural(a.products.length, "product")}: ${a.products
-      .slice(0, 3)
-      .map((p) => `${p.name}${p.variants?.length ? ` (${p.variants.length} variants)` : ""} as ${p.status ?? "draft"}`)
-      .join("; ")}${a.products.length > 3 ? "; …" : ""}`,
-  async execute(a, ctx) {
+export type NewProductT = Static<typeof NewProduct>;
+
+/** Products made on paribelle.in, as the store's Add product page makes them (store_create_products, list_product). */
+export async function createStoreProducts(list: NewProductT[], ctx: ToolContext) {
     // Everything checked before anything is created.
-    for (const p of a.products) {
+    for (const p of list) {
       if (!p.variants?.length && !p.price) throw new ToolError(`${p.name}: give a price, or variants.`);
       if (p.status === "active" && p.images.length === 0) throw new ToolError(`${p.name}: an active product needs at least one photo.`);
     }
-    const allImages = a.products.flatMap((p) => [...p.images, ...(p.variants ?? []).flatMap((v) => v.images ?? [])]);
+    const allImages = list.flatMap((p) => [...p.images, ...(p.variants ?? []).flatMap((v) => v.images ?? [])]);
     const hosted = await rehost(allImages, ctx);
     const created = [];
-    for (const p of a.products) {
+    for (const p of list) {
       ctx.progress(`Creating ${p.name}…`);
       const categoryIds = await categoryIdsFor(p.categoryIds, p.categoryNames ?? ["Kurtis"]);
       const images = p.images.map((i) => hosted.get(i)!);
@@ -601,7 +585,30 @@ export const storeCreateProducts = defineTool({
         created.push({ name: p.name, error: err instanceof Error ? err.message : String(err) });
       }
     }
-    return { data: created };
+  return created;
+}
+
+export const storeCreateProducts = defineTool({
+  name: "store_create_products",
+  label: "Add products to paribelle.in",
+  description: [
+    "Create products on paribelle.in, like the store's Add product page: one product per design, with Colour and/or Size variants",
+    "(each with its SKU, price, MRP, stock and, per colour, its photos), photos (cover first), category, description and attributes.",
+    "Photos given as Amazon or other URLs, or chat:N, are uploaded to the store's own image host first. New products are drafts unless status is active.",
+    "GST and the product's shown price (lowest variant price, highest MRP) are worked out. Store convention for items brought over from Amazon:",
+    "variant SKU = the Amazon seller SKU, stock = Amazon's quantity but at least 5, category Kurtis.",
+  ].join(" "),
+  parameters: Type.Object({ products: Type.Array(NewProduct, { minItems: 1, maxItems: 50 }) }),
+  kind: "store",
+  ownerOnly: true,
+  enabled,
+  summary: (a) =>
+    `Add ${plural(a.products.length, "product")}: ${a.products
+      .slice(0, 3)
+      .map((p) => `${p.name}${p.variants?.length ? ` (${p.variants.length} variants)` : ""} as ${p.status ?? "draft"}`)
+      .join("; ")}${a.products.length > 3 ? "; …" : ""}`,
+  async execute(a, ctx) {
+    return { data: await createStoreProducts(a.products, ctx) };
   },
 });
 
