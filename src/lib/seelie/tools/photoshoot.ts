@@ -576,6 +576,14 @@ async function lookFrom(l: LookT, prev: ShootLook | undefined, ctx: ToolContext)
 async function plan(a: P, ctx: ToolContext) {
   const prev = a.shoot ? await needShoot(a.shoot) : null;
   const garment = await needGarment(a.garment ?? prev?.garmentKey, { spec: true });
+  // Planning into another chat's shoot, or a shoot of another garment, rewrites the owner's
+  // earlier work: a new garment or a new chat gets a new shoot.
+  if (prev && prev.garmentKey && prev.garmentKey !== garment.key) {
+    throw new ToolError(`Shoot ${prev.id} "${prev.title}" is of another garment (${prev.garmentKey}), so nothing was changed. Leave shoot out to start a new shoot for ${garment.name}.`);
+  }
+  if (prev && prev.chatId && prev.chatId !== ctx.chatId) {
+    throw new ToolError(`Shoot ${prev.id} "${prev.title}" belongs to another chat, so nothing was changed. Leave shoot out to start a new shoot in this chat.`);
+  }
   const personaId = a.persona ?? prev?.personaId ?? null;
   const persona = personaId ? await getPersona(personaId) : null;
   if (personaId && !persona) throw new ToolError(`There's no persona ${personaId} (cast list shows them).`);
