@@ -118,7 +118,12 @@ async function load(): Promise<Loaded> {
     if (models.has(id)) continue;
     const { api, path } = apiFor(id, channel);
     const { reasoning, map } = thinkingMap(def);
-    const images = def?.supportedInputModalities?.includes("image") ?? false;
+    // CLIProxyAPI's Codex definitions don't always list input modalities, and without
+    // "image" pi swaps every picture (attachments, stills, tool results) for a placeholder
+    // line: the model then says it can't see the garment. Every model on the Responses API
+    // (GPT-5 and later, Codex) takes pictures, so a missing list there means yes.
+    const listedInputs = def?.supportedInputModalities;
+    const images = listedInputs?.length ? listedInputs.includes("image") : api === "openai-responses" || api === "anthropic-messages" || api === "google-generative-ai";
     // Only pi's Gemini converter sends video; other APIs get a placeholder line.
     const video = api === "google-generative-ai" && (def?.supportedInputModalities?.includes("video") ?? false);
     const model: Model<Api> = {
