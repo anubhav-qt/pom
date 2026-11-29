@@ -3,6 +3,7 @@ import "server-only";
 import type { User } from "@/db/schema";
 
 import { amazonApi, amazonListings, catalogueLink, inventoryTool, productsTool, productUpdate, pushStock, restockPlan } from "./catalogue";
+import { listProduct } from "./list-product";
 import { adsCreate, adsManage, adsReport } from "./ads";
 import { viewImages } from "./images";
 import { instagram, instagramPost } from "./instagram";
@@ -66,6 +67,7 @@ const ALL = [
   amazonListings,
   catalogueLink,
   amazonApi,
+  listProduct,
   // paribelle.in
   storeProducts,
   storeUpdateProducts,
