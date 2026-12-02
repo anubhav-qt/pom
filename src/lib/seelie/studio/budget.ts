@@ -5,8 +5,8 @@ import { and, desc, eq, gte, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { seelieImageCalls, seelieSettings, seelieShoots } from "@/db/schema";
 
-import { listCredentials } from "../cliproxy";
-import { CODEX_IMAGE_MODEL, codexImage, codexMakesImages, codexSize } from "../codex";
+import { listCredentials, type Credential } from "../cliproxy";
+import { CODEX_IMAGE_MODEL, CodexError, codexImage, codexSize } from "../codex";
 import { GeminiError, generateContent, IMAGE_MODEL, type GeminiRequest } from "../gemini";
 
 /**
@@ -76,24 +76,8 @@ async function writeSettings(value: CapSettings) {
     .onConflictDoUpdate({ target: seelieSettings.key, set: { value, updatedAt: new Date() } });
 }
 
-/** An Antigravity account is connected (Nano Banana can be the backup). */
-async function antigravityConnected(): Promise<boolean> {
-  try {
-    return (await listCredentials()).some((c) => c.provider === "antigravity" && !c.disabled);
-  } catch {
-    return false;
-  }
-}
-
-/** Antigravity accounts switched on in CLIProxyAPI (each has its own window). */
-async function antigravityAccounts(saved: number): Promise<number> {
-  try {
-    const creds = await listCredentials();
-    const n = creds.filter((c) => c.provider === "antigravity" && !c.disabled).length;
-    return Math.max(1, n);
-  } catch {
-    return saved;
-  }
+function enabledProvider(account: Credential, provider: string): boolean {
+  return !account.disabled && (account.provider || account.type) === provider;
 }
 
 export interface ImageBudget {
@@ -112,8 +96,11 @@ export interface ImageBudget {
   waiting: number;
   /** gpt-image-2 (a Codex account) makes the pictures now; the numbers above are Nano Banana's, the backup. */
   codex: boolean;
+  codexConnected: boolean;
+  codexResetAt: string | null;
   /** An Antigravity account is connected, so Nano Banana can make pictures (alone, or as gpt-image-2's backup). */
   backup: boolean;
+  backupBlockedUntil: string | null;
 }
 
 /** When the latest window-ending 429 said the images come back (past or still ahead). */
@@ -140,8 +127,8 @@ async function codexBlockedUntil(): Promise<Date | null> {
 
 /** gpt-image-2 can make a picture now: a Codex account is connected and no 429 is still ahead. */
 async function codexReady(): Promise<boolean> {
-  if (!(await codexMakesImages().catch(() => false))) return false;
-  return !(await codexBlockedUntil().catch(() => null));
+  const [credentials, blocked] = await Promise.all([listCredentials(), codexBlockedUntil()]);
+  return !blocked && credentials.some((account) => enabledProvider(account, "codex"));
 }
 
 /** Looks waiting in shoots for the budget to come back. */
@@ -154,32 +141,29 @@ async function waitingLooks(): Promise<number> {
 }
 
 export async function imageBudget(): Promise<ImageBudget> {
-  const settings = await readSettings();
-  const accounts = await antigravityAccounts(settings.accounts);
-  if (accounts !== settings.accounts) await writeSettings({ ...settings, accounts }).catch(() => {});
+  const [settings, credentials, waiting] = await Promise.all([readSettings(), listCredentials(), waitingLooks()]);
+  const codexConnected = credentials.some((account) => enabledProvider(account, "codex"));
+  const accounts = credentials.filter((account) => enabledProvider(account, "antigravity")).length;
+  const backup = accounts > 0;
+  if (backup && accounts !== settings.accounts) await writeSettings({ ...settings, accounts }).catch(() => {});
   const now = Date.now();
 
-  const lastReset = await latestReset();
+  const [lastReset, codexBlock] = await Promise.all([backup ? latestReset() : null, codexConnected ? codexBlockedUntil() : null]);
   const blocked = lastReset && lastReset.getTime() > now ? lastReset : null;
 
   const since = new Date(Math.max(now - WINDOW_MS, lastReset && !blocked ? lastReset.getTime() : 0));
-  const [usage] = await db
+  const [usage] = backup ? await db
     .select({ n: sql<number>`count(*)::int`, first: sql<Date | null>`min(${seelieImageCalls.at})` })
     .from(seelieImageCalls)
-    .where(and(eq(seelieImageCalls.outcome, "ok"), gte(seelieImageCalls.at, since), gemini));
+    .where(and(eq(seelieImageCalls.outcome, "ok"), gte(seelieImageCalls.at, since), gemini)) : [];
   const used = blocked ? 0 : Number(usage?.n ?? 0);
   const first = usage?.first ? new Date(usage.first) : null;
 
   const capacity = settings.perAccount * accounts;
-  const [waiting, codexAccount, backup] = await Promise.all([waitingLooks(), codexMakesImages().catch(() => false), antigravityConnected()]);
-  const codexBlock = codexAccount ? await codexBlockedUntil().catch(() => null) : null;
-  const codex = codexAccount && !codexBlock;
-
-  // ChatGPT only (no Antigravity account): gpt-image-2 is the whole budget, so its 429 is the wait.
-  if (codexAccount && !backup) {
-    const until = codexBlock?.toISOString() ?? null;
-    return { capacity: 0, perAccount: settings.perAccount, accounts: 0, used: 0, left: 0, blockedUntil: until, resetAt: until, waiting, codex, backup };
-  }
+  const codex = codexConnected && !codexBlock;
+  const codexResetAt = codexBlock?.toISOString() ?? null;
+  const backupBlockedUntil = blocked?.toISOString() ?? null;
+  const nextProvider = [codexResetAt, backupBlockedUntil].filter((at): at is string => at !== null).sort()[0] ?? null;
 
   return {
     capacity,
@@ -187,12 +171,14 @@ export async function imageBudget(): Promise<ImageBudget> {
     accounts,
     used,
     left: blocked ? 0 : Math.max(0, capacity - used),
-    // Nothing waits while gpt-image-2 can make the pictures.
-    blockedUntil: blocked && !codex ? blocked.toISOString() : null,
-    resetAt: blocked ? blocked.toISOString() : first ? new Date(first.getTime() + WINDOW_MS).toISOString() : null,
+    blockedUntil: codex || (backup && !blocked) ? null : nextProvider,
+    resetAt: backupBlockedUntil ?? (first ? new Date(first.getTime() + WINDOW_MS).toISOString() : null),
     waiting,
     codex,
+    codexConnected,
+    codexResetAt,
     backup,
+    backupBlockedUntil,
   };
 }
 
@@ -219,7 +205,7 @@ export async function imageReset(userId: number): Promise<ImageReset> {
       .limit(1),
   ]);
   const future = !!reset && reset.getTime() > Date.now();
-  const ahead = future && !(await codexReady());
+  const ahead = future && !(await codexReady().catch(() => false));
   return {
     blockedUntil: ahead ? reset.toISOString() : null,
     // Only a reset that has passed: gpt-image-2 working meanwhile isn't Nano Banana coming back.
@@ -260,7 +246,7 @@ async function learnFromLimit(resetAt: Date) {
 
 /** More images went through in a window than we thought it held: it holds at least that many. */
 async function learnFromSuccess(budget: ImageBudget) {
-  if (budget.used <= budget.capacity) return;
+  if (!budget.backup || budget.used <= budget.capacity) return;
   const settings = await readSettings();
   const perAccount = Math.ceil(budget.used / budget.accounts);
   if (perAccount > settings.perAccount) await writeSettings({ ...settings, perAccount, learnedAt: new Date().toISOString() });
@@ -321,26 +307,26 @@ export interface MadeImage {
  * without calling while a 429's reset is still ahead (the call would only fail).
  */
 export async function makeImage(body: GeminiRequest, call: ImageCall, signal: AbortSignal): Promise<MadeImage> {
-  if (await codexReady()) {
+  const budget = await imageBudget();
+  if (budget.blockedUntil) throw new CapError("The image limit is used up for now.", budget.blockedUntil);
+  if (budget.codex) {
     try {
       return await slot(() => makeWithCodex(body, call, signal));
     } catch (err) {
       if (signal.aborted) throw err;
       // Nano Banana takes over (a Codex 429, a refusal, an outage), within its own cap.
-      console.warn("[seelie] gpt-image-2 failed, trying Nano Banana:", err instanceof Error ? err.message : err);
-      const backup = await imageBudget();
-      const geminiFree = (await antigravityConnected()) && backup.left > 0 && !(await latestReset().then((r) => !!r && r.getTime() > Date.now()));
+      console.warn("[seelie] gpt-image-2 failed:", err instanceof Error ? err.message : err);
+      const geminiFree = budget.backup && !(await latestReset().then((r) => !!r && r.getTime() > Date.now()));
       if (!geminiFree) {
         if (err instanceof GeminiError && err.status === 429) {
           const until = await codexBlockedUntil().catch(() => null);
-          throw new CapError("ChatGPT's image limit is used up.", until?.toISOString() ?? null);
+          throw new CapError(err.message, until?.toISOString() ?? null);
         }
         throw err;
       }
     }
   }
-  const before = await imageBudget();
-  if (before.blockedUntil) throw new CapError("The image model's limit is used up.", before.blockedUntil);
+  if (!budget.backup) throw new Error("Connect ChatGPT (Codex) or Google Antigravity in Seelie settings to make images.");
   return slot(() => makeWithGemini(body, call, signal));
 }
 
@@ -388,9 +374,10 @@ async function makeWithCodex(body: GeminiRequest, call: ImageCall, signal: Abort
     const big = call.size && call.size.toUpperCase() !== "1K" ? `Made by gpt-image-2 at ${size} px, its largest: smaller than the ${call.size} asked (only Nano Banana makes 2K/4K).` : "";
     return { bytes: made.bytes, mimeType: made.mimeType, text: big, ms: Date.now() - started, model: CODEX_IMAGE_MODEL };
   } catch (err) {
-    if (err instanceof GeminiError && err.status === 429) {
+    if (err instanceof CodexError && err.status === 429) {
       const wait = parseResetMs(err.message);
-      await log("limit", { resetAt: new Date(Date.now() + (wait ?? 15 * 60_000)), error: err.message });
+      const resetAt = err.resetAt ?? (wait === null ? null : new Date(Date.now() + wait));
+      await log("limit", { resetAt, error: err.message });
     } else if (!signal.aborted) {
       await log("error", { error: err instanceof Error ? err.message : String(err) });
     }
@@ -429,13 +416,13 @@ async function makeWithGemini(body: GeminiRequest, call: ImageCall, signal: Abor
 
 /** One line for the system prompt. */
 export function budgetLine(b: ImageBudget, fmt: (iso: string) => string) {
+  const waiting = b.waiting ? ` ${b.waiting} look${b.waiting === 1 ? " is" : "s are"} waiting.` : "";
   if (b.codex) {
-    const backup = !b.backup ? "no backup model is connected" : b.left > 0 ? `Nano Banana is the backup (about ${b.left} of ~${b.capacity} left)` : "Nano Banana, the backup, is used up for now";
-    return `Image generation: gpt-image-2 through the ChatGPT account, no small fixed cap; ${backup}.${b.waiting ? ` ${b.waiting} look${b.waiting === 1 ? " is" : "s are"} waiting: shoot them again.` : ""}`;
+    const backup = b.backup && !b.backupBlockedUntil ? " Nano Banana is available as a backup." : "";
+    return `Image generation: GPT Image 2 can be requested through the connected ChatGPT (Codex) account. The provider reports limits when a request is made.${backup}${waiting}`;
   }
+  if (b.blockedUntil) return `Image generation: the connected image provider's limit is used up until about ${fmt(b.blockedUntil)}.${waiting}`;
+  if (!b.backup) return `Image generation: connect ChatGPT (Codex) or Google Antigravity in Seelie settings.${waiting}`;
   const accounts = b.accounts > 1 ? ` across ${b.accounts} accounts` : "";
-  const waiting = b.waiting ? ` ${b.waiting} look${b.waiting === 1 ? " is" : "s are"} waiting for it.` : "";
-  if (b.blockedUntil) return `Image generation: used up; it comes back at about ${fmt(b.blockedUntil)}.${waiting}`;
-  const reset = b.resetAt ? `, the window frees up at about ${fmt(b.resetAt)}` : "";
-  return `Image generation: about ${b.left} of ~${b.capacity} images left${accounts}${reset}.${waiting}`;
+  return `Image generation: Nano Banana is available through Google Antigravity (about ${b.left} of ~${b.capacity} images left${accounts}).${waiting}`;
 }
