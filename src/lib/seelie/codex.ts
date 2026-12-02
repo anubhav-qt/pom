@@ -16,10 +16,28 @@ export const CODEX_IMAGE_MODEL = "gpt-image-2";
 
 /** Codex errors are caught where Gemini's are (tool errors, the image ledger). */
 export class CodexError extends GeminiError {
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, readonly resetAt: Date | null = null) {
     super(message, status);
     this.name = "CodexError";
   }
+}
+
+type CodexFailure = { message?: string; resets_at?: number; resets_in_seconds?: number; reset_seconds?: number };
+
+function quotaReset(headers: Headers, error: CodexFailure | string | undefined): Date | null {
+  const now = Date.now();
+  const detail = typeof error === "object" ? error : undefined;
+  const retryAfter = headers.get("retry-after");
+  const dates = [
+    Number(detail?.resets_at) * 1000,
+    now + Number(detail?.resets_in_seconds ?? detail?.reset_seconds) * 1000,
+  ];
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    dates.push(Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(retryAfter));
+  }
+  const reset = dates.find((at) => Number.isFinite(at) && at > now && at <= 8.64e15);
+  return reset === undefined ? null : new Date(reset);
 }
 
 /** The Codex chat model for sub-calls (the daily driver, else any Codex model served), or null without a Codex account. */
@@ -27,12 +45,6 @@ export async function codexModel(): Promise<string | null> {
   const models = (await getCatalog().catch(() => null))?.models ?? [];
   const codex = models.filter((m) => m.provider === "codex");
   return (codex.find((m) => m.id === DEFAULT_MODEL) ?? codex[0])?.id ?? null;
-}
-
-/** True when a Codex sign-in serves the image model. */
-export async function codexMakesImages(): Promise<boolean> {
-  // Image models are left out of the chat catalog, so a Codex chat model stands for the account.
-  return (await codexModel()) !== null;
 }
 
 async function post(path: string, body: BodyInit, headers: Record<string, string>, opts: { signal: AbortSignal; timeoutMs: number; what: string }) {
@@ -56,10 +68,10 @@ async function post(path: string, body: BodyInit, headers: Record<string, string
     // Not JSON: reported below.
   }
   if (!res.ok) {
-    const err = json?.error as { message?: string } | string | undefined;
+    const err = json?.error as CodexFailure | string | undefined;
     const why = (typeof err === "string" ? err : err?.message) ?? raw.slice(0, 300);
-    const limit = res.status === 429 ? " (the ChatGPT account's limit is used up; try again later)" : "";
-    throw new CodexError(`${opts.what}: HTTP ${res.status}${limit}: ${why}`, res.status);
+    const resetAt = res.status === 429 ? quotaReset(res.headers, err ?? undefined) : null;
+    throw new CodexError(`${opts.what}: HTTP ${res.status}: ${why}`, res.status, resetAt);
   }
   if (!json) throw new CodexError(`${opts.what} gave an answer that isn't JSON.`, res.status);
   return json;

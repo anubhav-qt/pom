@@ -385,17 +385,14 @@ async function gather(a: P, ctx: ToolContext) {
 /** References go at most this big: enough for print detail, small enough for 14 in one request. */
 const REF_EDGE = 1536;
 
-interface Original {
-  photo: GarmentPhoto;
-  raster: Raster;
-  mask: Mask;
-}
-
-async function originalOf(g: Garment, ctx: ToolContext): Promise<Original> {
-  const photo = mainPhoto(g);
-  const raster = await rasterOf(photo.ref, ctx);
-  const mask = await garmentMask(raster, undefined, { progress: ctx.progress, signal: ctx.signal });
-  return { photo, raster, mask };
+async function measureColours(measure: () => Promise<ReturnType<typeof colourCheck> | null>, signal: AbortSignal) {
+  try {
+    return await measure();
+  } catch (err) {
+    signal.throwIfAborted();
+    console.warn("[seelie] photoshoot colour check failed:", err);
+    return null;
+  }
 }
 
 async function referenceParts(refs: { ref: string }[], ctx: ToolContext) {
@@ -421,6 +418,9 @@ async function shoot(a: P, ctx: ToolContext) {
   const write = () => (writing = writing.then(() => updateShoot(s.id, { looks })));
 
   const budget = await imageBudget();
+  if (!budget.codexConnected && !budget.backup) {
+    throw new ToolError("Connect ChatGPT (Codex) or Google Antigravity in Seelie settings to make images.");
+  }
   if (budget.blockedUntil) {
     for (const l of todo) l.status = "waiting";
     await write();
@@ -431,7 +431,11 @@ async function shoot(a: P, ctx: ToolContext) {
   }
 
   const templates = templateVersion();
-  const original = await originalOf(garment, ctx);
+  const photo = mainPhoto(garment);
+  const checkOptions = { progress: ctx.progress, signal: ctx.signal };
+  let original: Promise<Raster> | undefined;
+  let originalMask: Promise<Mask> | undefined;
+  let measureAutomatically = true;
   let capped: CapError | null = null;
   const results: Record<string, unknown>[] = [];
   const images: ImageContent[] = [];
@@ -483,9 +487,6 @@ async function shoot(a: P, ctx: ToolContext) {
         userId: ctx.user.id,
         meta: { shoot: s.id, look: look.id, attempt: n, prompt, templates, refs: sent, size, aspect, model: made.model },
       });
-      ctx.progress(`Checking ${look.id}…`);
-      const result = await decode(made.bytes);
-      const colours = colourCheck(original.raster, original.mask, result, await garmentMask(result, undefined, { progress: ctx.progress, signal: ctx.signal }));
       const attempt: Attempt = {
         ref: `asset:${asset.id}`,
         at: new Date().toISOString(),
@@ -495,21 +496,51 @@ async function shoot(a: P, ctx: ToolContext) {
         prompt,
         templates,
         refs: sent,
-        colours: colours.note,
-        mainDeltaE: colours.main,
         ...(made.text ? { said: made.text.slice(0, 500) } : {}),
       };
       look.attempts.push(attempt);
       look.status = "shot";
       await write();
-      results.push({ look: look.id, attempt: n, ...assetSummary(asset), seconds: Math.round(made.ms / 1000), colours: colours.note, ...(made.text ? { modelSaid: made.text.slice(0, 300) } : {}) });
-      if (images.length < 8) images.push(jpegBlock(await compareSheet(original.raster, result, [])));
+
+      ctx.progress(`Checking ${look.id}…`);
+      let previewError: string | undefined;
+      try {
+        const result = await decode(made.bytes, REF_EDGE);
+        const reference = await (original ??= imageOf(photo.ref, ctx).then((img) => decode(img.bytes, REF_EDGE)));
+        if (images.length < 8) images.push(jpegBlock(await compareSheet(reference, result, [])));
+        if (measureAutomatically) {
+          const colours = await measureColours(async () => {
+            const mask = await (originalMask ??= garmentMask(reference, undefined, checkOptions));
+            if (!measureAutomatically) return null;
+            return colourCheck(reference, mask, result, await garmentMask(result, undefined, checkOptions));
+          }, ctx.signal);
+          if (colours) {
+            attempt.colours = colours.note;
+            attempt.mainDeltaE = colours.main;
+          } else {
+            measureAutomatically = false;
+          }
+        }
+      } catch (err) {
+        ctx.signal.throwIfAborted();
+        console.warn("[seelie] photoshoot preview failed:", err);
+        previewError = "The image is saved. Open its asset to compare it with the original.";
+      }
+      results.push({
+        look: look.id,
+        attempt: n,
+        ...assetSummary(asset),
+        seconds: Math.round(made.ms / 1000),
+        colours: attempt.colours ?? "Automatic colour measurement unavailable. Check the colours visually.",
+        ...(previewError ? { previewError } : {}),
+        ...(made.text ? { modelSaid: made.text.slice(0, 300) } : {}),
+      });
     } catch (err) {
       if (err instanceof CapError) {
         capped ??= err;
         look.status = "waiting";
       } else if (ctx.signal.aborted) {
-        look.status = "planned";
+        if (look.status === "shooting") look.status = "planned";
       } else {
         look.status = "failed";
         look.error = err instanceof Error ? err.message.slice(0, 500) : String(err);
@@ -530,17 +561,17 @@ async function shoot(a: P, ctx: ToolContext) {
   await writing;
 
   const waiting = looks.filter((l) => l.status === "waiting");
-  const after = await imageBudget();
+  const after = await imageBudget().catch(() => null);
   const cap = capped as CapError | null;
   return {
     text: [
       results.some((r) => r.ref)
-        ? `Each result is shown as a compare sheet: our main photo (${original.photo.ref}, ${original.photo.view}) left, the result right, in the order listed. Judge it against the garment spec: colour, every motif's size and placement, embroidery, neckline, sleeves and cuffs, length and hem, flare, the dupatta and its border, bottoms, anything added or missing. Zoom with check (details); fix colour drift with photo_edit colour_match and small defects with photo_edit remove (both free); shoot again only for a wrong garment detail (plan the look again with corrections and detailRefs). Then choose.`
+        ? `Compare each saved result with our main photo (${photo.ref}, ${photo.view}). Where a compare sheet is shown, our photo is left and the result is right. Judge it against the garment spec: colour, every motif's size and placement, embroidery, neckline, sleeves and cuffs, length and hem, flare, the dupatta and its border, bottoms, anything added or missing. Zoom with check (details); fix colour drift with photo_edit colour_match and small defects with photo_edit remove (both free); shoot again only for a wrong garment detail (plan the look again with corrections and detailRefs). Then choose.`
         : "",
       cap
         ? `${cap.message} ${plural(waiting.length, "look")} (${waiting.map((l) => l.id).join(", ")}) wait in shoot ${s.id}${cap.resetAt ? `; it comes back at about ${clock(cap.resetAt)} IST` : ""}. They stay waiting until the owner says to continue; then shoot again.`
         : "",
-      fmtBudget(after),
+      after ? fmtBudget(after) : "",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -646,7 +677,12 @@ async function check(a: P, ctx: ToolContext) {
   ctx.progress("Reading both pictures…");
   const [original, result] = await Promise.all([rasterOf(originalRef, ctx), rasterOf(a.result, ctx)]);
   const opts = { progress: ctx.progress, signal: ctx.signal };
-  const colours = colourCheck(original, await garmentMask(original, a.garmentBox?.original, opts), result, await garmentMask(result, a.garmentBox?.result, opts));
+  const colours = await measureColours(async () => colourCheck(
+    original,
+    await garmentMask(original, a.garmentBox?.original, opts),
+    result,
+    await garmentMask(result, a.garmentBox?.result, opts),
+  ), ctx.signal);
   const pairs: DetailPair[] = [];
   for (const d of a.details ?? []) {
     const from = d.originalRef && d.originalRef !== originalRef ? await rasterOf(d.originalRef, ctx) : original;
@@ -667,12 +703,14 @@ async function check(a: P, ctx: ToolContext) {
   return {
     text: [
       `Compare sheet: ${originalRef} left, ${a.result} right${pairs.length ? `; then ${pairs.map((p, i) => `row ${i + 2}: ${p.name}`).join(", ")} (ours left)` : ""}.`,
-      `Colours (garment${a.garmentBox ? " in the boxes" : ": the subject, so skin and hair count too; give garmentBox for the garment alone"}): ${colours.note}.`,
+      colours
+        ? `Colours (garment${a.garmentBox ? " in the boxes" : ": the subject, so skin and hair count too; give garmentBox for the garment alone"}): ${colours.note}.`
+        : "Automatic colour measurement unavailable. Compare the colours on the sheet.",
       recorded ? "Verdict saved on that attempt." : "",
     ]
       .filter(Boolean)
       .join("\n"),
-    data: { colours: colours.matches.map((m) => ({ original: m.original.hex, share: m.original.share, result: m.result?.hex ?? null, deltaE: m.deltaE, verdict: m.verdict })) },
+    data: { colours: colours?.matches.map((m) => ({ original: m.original.hex, share: m.original.share, result: m.result?.hex ?? null, deltaE: m.deltaE, verdict: m.verdict })) ?? [] },
     images: [jpegBlock(sheet)],
   };
 }
@@ -809,8 +847,8 @@ async function shootSummary(a: P) {
   if (!s) return `Shoot ${a.shoot ?? "?"}`;
   const looks = looksToShoot(s, a.lookIds);
   const b = await imageBudget().catch(() => null);
-  const left = !b ? "" : b.codex ? "; gpt-image-2 makes them" : b.blockedUntil ? `; none left until about ${clock(b.blockedUntil)} IST, so they'd wait` : `; about ${b.left} of ~${b.capacity} left${b.left < looks.length ? `, so ${looks.length - b.left} would wait` : ""}`;
-  return `${s.title}: ${plural(looks.length, "image")}${left}. ${looks.map((l) => (a.size ? lookLine({ ...l, brief: { ...l.brief, size: a.size } }) : lookLine(l))).join(", ")}`;
+  const left = b ? ` · ${fmtBudget(b)}` : "";
+  return `${s.title}: ${plural(looks.length, "image")}. ${looks.map((l) => (a.size ? lookLine({ ...l, brief: { ...l.brief, size: a.size } }) : lookLine(l))).join(", ")}${left}`;
 }
 
 export const photoshoot = defineTool({
@@ -892,12 +930,16 @@ export const photoshoot = defineTool({
           return {
             text: fmtBudget(b),
             data: {
-              left: b.left,
-              capacity: b.capacity,
-              accounts: b.accounts,
-              usedThisWindow: b.used,
+              codex: { connected: b.codexConnected, ready: b.codex, freesUpAt: ist(b.codexResetAt) },
+              antigravity: b.backup ? {
+                estimatedLeft: b.left,
+                estimatedCapacity: b.capacity,
+                accounts: b.accounts,
+                usedThisWindow: b.used,
+                blockedUntil: ist(b.backupBlockedUntil),
+                freesUpAt: ist(b.resetAt),
+              } : null,
               blockedUntil: ist(b.blockedUntil),
-              freesUpAt: ist(b.resetAt),
               waiting: waiting.map((s) => ({ shoot: s.id, title: s.title, looks: s.looks.filter((l) => l.status === "waiting").map((l) => l.id) })),
             },
           };

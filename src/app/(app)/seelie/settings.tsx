@@ -409,26 +409,35 @@ function ImageGeneration() {
       {!b && !error ? <CenteredSpinner className="py-6" /> : null}
       {b ? (
         <div className="surface-2 space-y-2 p-3.5">
-          <Bar
-            w={{
-              id: "images",
-              label: "Photoshoots",
-              scope: `~${b.capacity} images per 5 hours${b.accounts > 1 ? ` across ${b.accounts} accounts` : ""}`,
-              used: b.blockedUntil ? 1 : b.capacity ? Math.min(1, b.used / b.capacity) : 0,
-              resetAt: b.resetAt,
-            }}
-            detail={b.blockedUntil ? "used up" : `about ${b.left} of ~${b.capacity} left`}
-          />
+          {b.codexConnected ? (
+            <div className="flex flex-wrap justify-between gap-1 text-xs">
+              <span className="font-medium">GPT Image 2 · ChatGPT (Codex)</span>
+              <span className="muted">{b.codex ? "Connected" : `Limit reached · ${resetIn(b.codexResetAt)}`}</span>
+            </div>
+          ) : null}
+          {b.backup ? (
+            <>
+              <Bar
+                w={{
+                  id: "images",
+                  label: "Nano Banana · Google Antigravity",
+                  scope: `~${b.capacity} images per 5 hours${b.accounts > 1 ? ` across ${b.accounts} accounts` : ""}`,
+                  used: b.backupBlockedUntil ? 1 : Math.min(1, b.used / b.capacity),
+                  resetAt: b.resetAt,
+                }}
+                detail={b.backupBlockedUntil ? "used up" : `about ${b.left} of ~${b.capacity} left`}
+              />
+              <p className="muted text-xs">Seelie estimates the Google image limit from past photoshoots.</p>
+            </>
+          ) : null}
+          {!b.codexConnected && !b.backup ? (
+            <p className="muted text-xs">Connect ChatGPT (Codex) or Google Antigravity to make images.</p>
+          ) : null}
           {b.waiting ? (
             <p className="muted text-xs">
-              {b.waiting === 1 ? "1 look is" : `${b.waiting} looks are`} waiting in a shoot. Tell Seelie to continue in that chat once
-              the images are back.
+              {b.waiting === 1 ? "1 look is" : `${b.waiting} looks are`} waiting in a shoot. Tell Seelie to continue in that chat.
             </p>
           ) : null}
-          <p className="muted text-xs">
-            Google doesn&apos;t show this limit, so Seelie counts every image it makes and learns where the limit falls. Only
-            photoshoots use it; editing photos is free.
-          </p>
         </div>
       ) : null}
     </section>
