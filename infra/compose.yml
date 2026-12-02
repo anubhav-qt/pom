@@ -258,6 +258,12 @@ services:
           strategy: "fill-first"
         oauth:
           auth-dir: "/data/auths"
+          request-scoped-errors:
+            codex:
+              - status: 429
+                match:
+                  - "usage_limit_reached"
+                action: "stop"
         EOF
         exec ./CLIProxyAPI
     environment:
