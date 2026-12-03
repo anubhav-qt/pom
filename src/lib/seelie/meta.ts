@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { seelieSettings, type User } from "@/db/schema";
 
+import { retryGetOnce } from "./network-retry";
 import { seal, unseal, type Sealed } from "./sealed";
 
 /**
@@ -127,15 +128,19 @@ export async function graphCall<T>(
   const url = new URL(path.startsWith("https://") ? path : `${GRAPH}${path.startsWith("/") ? "" : "/"}${path}`);
   const body = encode({ ...params, access_token: token });
   if (method !== "POST") url.search = body.toString();
-  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 60_000);
-  let res: Response;
-  try {
-    res = await fetch(url, {
+  const send = () => {
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? 60_000);
+    return fetch(url, {
       method,
       body: method === "POST" ? body : undefined,
       signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
       cache: "no-store",
     });
+  };
+  let res: Response;
+  try {
+    // A GET that hits a network blip is tried once more; a POST never is.
+    res = await retryGetOnce(method, send, { signal: opts.signal });
   } catch (err) {
     if (opts.signal?.aborted) throw err;
     throw new MetaError(`Meta can't be reached (${err instanceof Error ? err.message : String(err)}).`);

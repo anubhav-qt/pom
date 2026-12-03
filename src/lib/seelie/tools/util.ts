@@ -7,6 +7,7 @@ import { db } from "@/db";
 import { channelAccounts, orders, type ChannelAccount } from "@/db/schema";
 import { isChannelEnabled } from "@/config/features";
 
+import { missingAccountError } from "./account-text";
 import { ToolError } from "./types";
 
 /**
@@ -93,7 +94,7 @@ export async function accountsFor(accountId?: number): Promise<ChannelAccount[]>
   const all = await db.select().from(channelAccounts);
   if (accountId !== undefined) {
     const account = all.find((a) => a.id === accountId);
-    if (!account) throw new ToolError(`No marketplace account ${accountId}. sync_status lists them.`);
+    if (!account) throw new ToolError(missingAccountError(accountId, all));
     return [account];
   }
   const live = all.filter((a) => a.active && isChannelEnabled(a.channel));

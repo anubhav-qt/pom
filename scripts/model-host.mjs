@@ -15,10 +15,22 @@ import ort from "onnxruntime-node";
 
 const sessions = new Map();
 
+// No CPU arena or memory pattern: with them, onnxruntime holds on to the memory of past
+// runs in its own pools. Measured on 2026-12-03 in the production image (linux/amd64, 4 threads), two
+// BiRefNet cut-outs then two SlimSAM selections peaked at 7.4 GB and rested at 1.4 GB
+// without them; with them, the same runs passed 13.9 GB, over the OMS's 12 GB cap.
+// Closing the other models before opening one saved nothing more, so they stay open.
+const SESSION_OPTIONS = {
+  graphOptimizationLevel: "all",
+  enableCpuMemArena: false,
+  enableMemPattern: false,
+  logSeverityLevel: 3,
+};
+
 function session(file, threads) {
   let s = sessions.get(file);
   if (!s) {
-    s = ort.InferenceSession.create(file, { graphOptimizationLevel: "all", intraOpNumThreads: threads, logSeverityLevel: 3 });
+    s = ort.InferenceSession.create(file, { ...SESSION_OPTIONS, intraOpNumThreads: threads });
     s.catch(() => sessions.delete(file));
     sessions.set(file, s);
   }

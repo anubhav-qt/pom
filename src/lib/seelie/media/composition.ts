@@ -131,6 +131,7 @@ export function validate(c: Composition, map: BeatMap | null): Verdict {
       errors.push(`${name} needs a template or its own html.`);
     }
     if (s.hero !== undefined && !(s.hero >= 0 && s.hero <= s.duration)) errors.push(`${name}: hero is a moment inside the scene (0 to ${s.duration} s).`);
+    errors.push(...mediaTimingErrors(name, s.html, s.duration));
   }
   if (scenes.length && Math.abs(at - duration) > 0.001) errors.push(`The scenes end at ${r3(at)} s but duration is ${duration} s: the last scene runs to the end.`);
   if (scenes.length && height / width > 1.6) reelRules(scenes, duration, errors, warnings);
@@ -144,6 +145,7 @@ export function validate(c: Composition, map: BeatMap | null): Verdict {
     seen.add(o.id);
     if (!(o.start >= 0 && o.duration > 0 && o.start + o.duration <= duration + 0.001)) errors.push(`overlay "${o.id}" must sit inside the video (0 to ${duration} s).`);
     if (!o.html?.trim()) errors.push(`overlay "${o.id}" needs html.`);
+    errors.push(...mediaTimingErrors(`overlay "${o.id}"`, o.html, o.duration));
   }
 
   // The music: cuts land on the beat (within a frame), and a scene change on a bar's downbeat hits hardest.
@@ -165,6 +167,66 @@ export function validate(c: Composition, map: BeatMap | null): Verdict {
     if (!(s.at >= 0 && s.at < duration)) errors.push(`sound ${s.ref}: at is inside the video.`);
   }
   return { errors, warnings };
+}
+
+const MEDIA_TAG = /<(video|audio)\b[^>]*>/gi;
+
+const MEDIA_TIMING_HINT =
+  "Times inside a scene are its own: data-start is when the clip shows up in the scene (0 = the scene's start) and data-duration how long it plays there; to begin from a later moment of the clip itself, use data-media-start (seconds into the clip).";
+
+/** A number attribute on one tag: null when it isn't there, NaN when it isn't a number. */
+function numberAttr(tag: string, attr: string): number | null {
+  const found = new RegExp(`\\s${attr}\\s*=\\s*["']?([^"'\\s>]*)`, "i").exec(tag);
+  if (!found) {
+    return null;
+  }
+  const value = found[1].trim();
+  if (value === "") {
+    return NaN;
+  }
+  return Number(value);
+}
+
+/** How a tag reads in an error: `<video src="asset:1254">`. */
+function tagLabel(kind: string, tag: string): string {
+  const src = /\ssrc\s*=\s*["']?([^"'\s>]*)/i.exec(tag)?.[1];
+  if (src) {
+    return `<${kind} src="${src}">`;
+  }
+  return `a <${kind}>`;
+}
+
+/**
+ * Every <video> and <audio> in a scene's or overlay's own html plays inside it: starts
+ * between 0 and its duration and has a data-duration that ends by then. A clip started
+ * at its source second (data-start="94" in a 3 s scene) runs the render far past the video.
+ */
+export function mediaTimingErrors(name: string, html: string | undefined, duration: number): string[] {
+  const errors: string[] = [];
+  for (const match of (html ?? "").matchAll(MEDIA_TAG)) {
+    const tag = match[0];
+    const what = tagLabel(match[1].toLowerCase(), tag);
+    const start = numberAttr(tag, "data-start");
+    const length = numberAttr(tag, "data-duration");
+    let startsInside = true;
+    if (start !== null && !(start >= 0 && start < duration)) {
+      startsInside = false;
+      errors.push(`${name}: ${what} has data-start="${start}", outside the scene (0 to ${duration} s). ${MEDIA_TIMING_HINT}`);
+    }
+    if (length === null) {
+      errors.push(`${name}: ${what} needs data-duration, ending by the scene's ${duration} s. ${MEDIA_TIMING_HINT}`);
+      continue;
+    }
+    if (!(length > 0)) {
+      errors.push(`${name}: ${what} has data-duration="${length}"; it must be more than 0. ${MEDIA_TIMING_HINT}`);
+      continue;
+    }
+    const end = (start ?? 0) + length;
+    if (startsInside && end > duration + 0.001) {
+      errors.push(`${name}: ${what} plays to ${r3(end)} s, past the scene's ${duration} s; its data-start plus data-duration ends by ${duration} s. ${MEDIA_TIMING_HINT}`);
+    }
+  }
+  return errors;
 }
 
 /** The photos and clips a scene's template params put on screen (chat:, asset:, video: refs). */

@@ -21,6 +21,7 @@ import {
   type GarmentSpec,
   type LookBrief,
 } from "../studio/prompts";
+import { personaTarget } from "../studio/persona-into";
 import { planTarget } from "../studio/plan-into";
 import { crop, decode, preview, type Mask, type Raster } from "../studio/raster";
 import {
@@ -760,8 +761,9 @@ async function cast(a: P, ctx: ToolContext) {
       };
     }
     case "save": {
-      const prev = a.persona ? await getPersona(a.persona) : null;
-      if (a.persona && !prev) throw new ToolError(`There's no persona ${a.persona}.`);
+      const named = a.persona ? await getPersona(a.persona) : null;
+      const target = personaTarget(a.persona, named);
+      const prev = target.into;
       const name = a.name ?? prev?.name;
       const description = a.description ?? prev?.description;
       if (!name || !description) throw new ToolError("A persona needs a name and a description (age, look, hair, build).");
@@ -791,7 +793,11 @@ async function cast(a: P, ctx: ToolContext) {
       }
       if (!refs.length) throw new ToolError("A persona needs pictures: the face first, then full length (pictures with boxes to crop them).");
       const p = await savePersona({ id: prev?.id, name, description, refs, notes: a.notes ?? prev?.notes ?? null });
-      return { text: `Persona ${p.id} saved; use it with plan (persona: ${p.id}).`, data: { persona: p.id, name: p.name, refs: p.refs.map((id) => `asset:${id}`) } };
+      let text = `Persona ${p.id} saved; use it with plan (persona: ${p.id}).`;
+      if (target.note) {
+        text = `${target.note} ${text}`;
+      }
+      return { text, data: { persona: p.id, name: p.name, refs: p.refs.map((id) => `asset:${id}`) } };
     }
     case "remove": {
       if (!a.persona) throw new ToolError("Which persona? (persona: its id)");
