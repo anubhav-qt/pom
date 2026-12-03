@@ -9,7 +9,8 @@ import { adjustStock } from "@/lib/inventory";
 import { linkParibelleCatalogue } from "@/lib/paribelle";
 
 import { AMAZON_BRAND } from "./amazon-brand";
-import { amazonAccount, amazonAdapter } from "./catalogue";
+import { noAmazonListingText } from "./amazon-errors";
+import { amazonAccount, amazonAdapter, amazonSkuOf } from "./catalogue";
 import { createStoreProducts, enabled as storeEnabled, rehost } from "./store";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, plural, StringEnum } from "./util";
@@ -170,8 +171,9 @@ type AmazonPlan = { sku: string; body: { productType: string; requirements: "LIS
 
 async function planAmazon(a: Params, images: string[], account: Awaited<ReturnType<typeof amazonAccount>>): Promise<AmazonPlan> {
   if (!a.like?.trim()) throw new ToolError("For Amazon, give `like`: the seller SKU of one of our Amazon listings for a similar garment (amazon_listings finds one).");
-  const template = await readListing(account, a.like.trim());
-  if (!template) throw new ToolError(`Amazon has no listing of ours with SKU ${a.like}. amazon_listings lists them.`);
+  const likeSku = await amazonSkuOf(account.id, a.like.trim());
+  const template = await readListing(account, likeSku);
+  if (!template) throw new ToolError(noAmazonListingText(likeSku, a.like.trim()));
   const marketplaceId = amazonAdapter(account).marketplace;
   const parentSku = entries(template.attributes.child_parent_sku_relationship)[0]?.parent_sku;
   const parent = typeof parentSku === "string" ? await readListing(account, parentSku) : null;

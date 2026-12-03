@@ -28,6 +28,7 @@ import { editRestockItems, fillRestockItems, rebuildRestockPlan, restockPlan as 
 import { notAmazonError } from "./account-text";
 import { AMAZON_BRAND, withOurBrand } from "./amazon-brand";
 import { isDefinitionPath, schemaUrl, summariseDefinition } from "./amazon-definition";
+import { amazonRequest } from "./amazon-query";
 import { fetchPublic } from "./images";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, ist, listRefs, num, plural, StringEnum } from "./util";
@@ -516,6 +517,25 @@ export async function amazonAccount(accountId?: number) {
   return accounts[0];
 }
 
+/**
+ * The seller SKU Amazon knows for one of our SKUs: they can differ (an OMS SKU PB-053-NAVY-M
+ * may be 70-Z3GA-UV01 on Amazon), and the model usually has ours. A SKU with no Amazon link
+ * comes back as it is, since it may already be Amazon's.
+ */
+export async function amazonSkuOf(accountId: number, sku: string): Promise<string> {
+  const [row] = await db
+    .select({ externalSku: channelListings.externalSku })
+    .from(channelListings)
+    .innerJoin(products, eq(products.id, channelListings.productId))
+    .where(and(eq(products.sku, sku), eq(channelListings.channelAccountId, accountId)))
+    .orderBy(desc(channelListings.active))
+    .limit(1);
+  if (!row) {
+    return sku;
+  }
+  return row.externalSku;
+}
+
 /** The listings report takes minutes to build; one per account is kept for a while. */
 const listingCache = new Map<number, { at: number; listings: AmazonListing[] }>();
 const LISTING_TTL_MS = 15 * 60_000;
@@ -650,7 +670,7 @@ export const amazonApi = defineTool({
   parameters: Type.Object({
     method: StringEnum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
     path: Type.String({ description: "e.g. /catalog/2022-04-01/items/B0ABC12345" }),
-    query: Type.Optional(Type.Record(Type.String(), Type.String())),
+    query: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]))),
     body: Type.Optional(Type.Unknown()),
     accountId: Type.Optional(Type.Integer()),
   }),
@@ -669,8 +689,8 @@ export const amazonApi = defineTool({
       }
       return out;
     };
-    const query = Object.fromEntries(Object.entries(a.query ?? {}).map(([k, v]) => [k, fill(v)]));
-    const path = fill(a.path);
+    const given = Object.fromEntries(Object.entries(a.query ?? {}).map(([k, v]) => [k, fill(String(v))]));
+    const { path, query } = amazonRequest(fill(a.path), given, adapter.marketplace);
     const branded = withOurBrand(a.method, path, a.body, adapter.marketplace);
     try {
       const data = await adapter.call(a.method, path, { query, body: branded.body });
