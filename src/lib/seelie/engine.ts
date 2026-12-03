@@ -31,6 +31,7 @@ import { hydrateVideos } from "./media/watch";
 import { nameChat, provisionalTitle } from "./naming";
 import { PROCESS_TAG, processAlive } from "./proc";
 import { buildSystemPrompt } from "./prompt";
+import { prepareToolArgs, withNullableOptionals, withoutBlankOptionals } from "./tool-args";
 import { toolsFor } from "./tools";
 import { planSection } from "./tools/plan";
 import { kindOf, ToolError, type SeelieTool, type ToolContext } from "./tools/types";
@@ -403,14 +404,25 @@ function withoutAsk(params: unknown) {
   return rest;
 }
 
-function agentTool(run: LiveRun, tool: SeelieTool, scope?: Scope): AgentTool {
+/** GPT's APIs, whose models fill every field they see (see tool-args.ts). */
+function fillsEveryField(model: Model<Api>) {
+  return model.api === "openai-responses" || model.api === "openai-completions";
+}
+
+function agentTool(run: LiveRun, tool: SeelieTool, model: Model<Api>, scope?: Scope): AgentTool {
   // A reply's changes run one at a time, in the order asked; its lookups run alongside them.
   const sequential = tool.kind !== "read";
+  const schema = withAsk(tool);
+  let parameters = schema;
+  if (fillsEveryField(model)) {
+    parameters = withNullableOptionals(schema);
+  }
   return {
     name: tool.name,
     label: tool.label,
     description: tool.description,
-    parameters: withAsk(tool),
+    parameters,
+    prepareArguments: (args) => prepareToolArgs(tool.name, schema, args) as never,
     ...(sequential ? { executionMode: "sequential" as const } : {}),
     execute: async (modelCallId, params, signal, onUpdate) => {
       const toolCallId = scopedId(scope, modelCallId);
@@ -477,14 +489,17 @@ async function recordToolCalls(run: LiveRun, message: AssistantMessage, tools: M
     const tool = tools.get(call.name);
     let kind: ToolKind = "read";
     let summary: string | null = null;
+    // What the tool will run with: the blanks a model filled in dropped, as the call itself drops them.
+    let args: Record<string, unknown> = call.arguments;
     if (tool) {
+      args = withoutBlankOptionals(call.arguments, withAsk(tool)) as Record<string, unknown>;
       try {
-        kind = kindOf(tool, withoutAsk(call.arguments));
+        kind = kindOf(tool, withoutAsk(args));
       } catch {
         kind = typeof tool.kind === "string" ? tool.kind : "write";
       }
       try {
-        summary = (await tool.summary(withoutAsk(call.arguments) as never, { user: run.user })) || null;
+        summary = (await tool.summary(withoutAsk(args) as never, { user: run.user })) || null;
       } catch {
         // Arguments it can't summarise: the card shows them as they are.
       }
@@ -496,7 +511,7 @@ async function recordToolCalls(run: LiveRun, message: AssistantMessage, tools: M
       tool: call.name,
       label: tool?.label ?? call.name,
       kind,
-      args: call.arguments,
+      args,
       summary,
       status: asks ? "awaiting" : "queued",
       approval: !asks && kind !== "read" ? "auto" : null,
@@ -867,7 +882,7 @@ async function runHelper(
       model: pick.model,
       thinkingLevel: pick.thinking as never,
       // The plan is the reply's own: a helper's steps show under its helpers call.
-      tools: run.seelieTools.filter((t) => t.name !== PLAN_TOOL).map((t) => agentTool(run, t, scope)),
+      tools: run.seelieTools.filter((t) => t.name !== PLAN_TOOL).map((t) => agentTool(run, t, pick.model, scope)),
       messages: [],
     },
     streamFn: streamSimple,
@@ -1126,7 +1141,7 @@ export async function startRun(user: User, input: StartRunInput): Promise<Starte
       systemPrompt,
       model,
       thinkingLevel: thinking,
-      tools: [...seelieTools.map((t) => agentTool(run, t)), helpersAgentTool(run)],
+      tools: [...seelieTools.map((t) => agentTool(run, t, model)), helpersAgentTool(run)],
       messages: modelHistory,
     },
     streamFn: streamSimple,
