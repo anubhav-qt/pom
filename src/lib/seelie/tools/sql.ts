@@ -3,6 +3,7 @@ import "server-only";
 import { Type } from "@paribelle/pi-ai";
 import { Pool, types, type PoolClient } from "pg";
 
+import { HIDDEN_TABLES, PARTIAL, readableTables } from "./sql-tables";
 import { defineTool, ToolError } from "./types";
 
 /**
@@ -20,13 +21,6 @@ const MAX_ROWS = 2000;
 const DEFAULT_ROWS = 200;
 const CELL_CHARS = 1500;
 const TIMEOUT_MS = 20_000;
-
-/** Tables the reader never sees, and the columns it may see of the ones it half sees. */
-const HIDDEN_TABLES = ["seelie_chats", "seelie_runs", "seelie_messages", "seelie_tool_calls", "seelie_settings"];
-const PARTIAL: Record<string, string[]> = {
-  users: ["id", "name", "role", "active", "created_at"],
-  channel_accounts: ["id", "channel", "label", "active", "orders_synced_through", "returns_synced_through", "created_at"],
-};
 
 /** Ways out of the role or the transaction, and functions that touch the server. */
 const FORBIDDEN =
@@ -137,8 +131,8 @@ export const sqlQuery = defineTool({
     "counts, trends, joins across orders/items/returns/money, checking data. One statement; SELECT, WITH, VALUES,",
     "TABLE or EXPLAIN only. The session runs in India time: timestamps come back in IST (+05:30), and now(), ::date and",
     "date_trunc work on IST days. Money columns are numeric rupees. Hidden from you: passwords and logins (users shows only id, name, role, active; channel_accounts",
-    "has no credentials) and Seelie's own tables. Call `sql_schema` first if you don't know the columns.",
-  ].join(" "),
+    "has no credentials) and Seelie's own chats. Use only these tables and columns (sql_schema gives their types and enum values):",
+  ].join(" ") + `\n${readableTables()}`,
   parameters: Type.Object({
     query: Type.String({ description: "The SQL. No trailing statements." }),
     maxRows: Type.Optional(
