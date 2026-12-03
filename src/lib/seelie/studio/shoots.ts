@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { seelieGarments, seeliePersonas, seelieShoots } from "@/db/schema";
 
 import { removeAsset } from "../media/files";
+import { photosForLook } from "./colourway";
 import type { GarmentSpec, LookBrief, PromptRef, RefRole } from "./prompts";
 
 /**
@@ -275,8 +276,9 @@ export const isWorn = (b: Pick<LookBrief, "kind" | "change">) => b.kind === "on-
 
 /**
  * The images a look sends, in the fixed order: the recast's source; our product photos
- * (front first; close-ups first for a detail look; never past 10 object images with the
- * look's own detail crops); the persona (up to 4); the set's anchor; then mood images.
+ * (only the look's colourway when the garment has several; front first; close-ups first for
+ * a detail look; never past 10 object images with the look's own detail crops); the persona
+ * (up to 4); the set's anchor; then mood images.
  */
 export function lookRefs(look: ShootLook, garment: Garment, persona: Persona | null, anchor: string | null): PromptRef[] {
   const out: PromptRef[] = [];
@@ -287,7 +289,8 @@ export function lookRefs(look: ShootLook, garment: Garment, persona: Persona | n
   const objects = MAX_OBJECT_REFS - (source ? 1 : 0);
   const details = look.refs.filter((r) => r.role === "detail").slice(0, objects - 1);
   const detailLook = look.brief.kind === "detail";
-  const photos = [...garment.photos].sort((a, b) => {
+  const ours = photosForLook(garment.photos, look.brief.colour, garment.spec?.colourways ?? []);
+  const photos = [...ours].sort((a, b) => {
     const ra = detailLook && /detail|close/i.test(a.view) ? -1 : viewRank(a.view);
     const rb = detailLook && /detail|close/i.test(b.view) ? -1 : viewRank(b.view);
     return ra - rb;

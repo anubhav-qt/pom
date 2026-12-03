@@ -9,6 +9,7 @@ import { catalogImages, channelAccounts, channelListings, products } from "@/db/
 import { assetSummary, getAsset, MediaError, saveAsset } from "../media/files";
 import { budgetLine, CapError, imageBudget, makeImage, type ImageBudget } from "../studio/budget";
 import { colourCheck, compareSheet, detailCrop, garmentMask, type DetailPair } from "../studio/check";
+import { namesColour } from "../studio/colourway";
 import {
   IMAGE_SIZES,
   LOOK_KINDS,
@@ -77,6 +78,7 @@ const Look = Type.Object({
   id: Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,23}$", description: "A short name: hero, turn, back, detail-yoke, lifestyle." }),
   kind: StringEnum(LOOK_KINDS),
   change: optional(StringEnum(RECAST_CHANGES, { description: "recast only." })),
+  colour: optional(Type.String({ maxLength: 80, description: "The colourway this look shows, when the garment spec has colourways." })),
   framing: Text(),
   fullLength: optional(Type.Boolean()),
   angle: Text(),
@@ -119,6 +121,7 @@ const Params = Type.Object({
       summary: Type.String({ maxLength: 4000 }),
       keep: Type.Array(Type.String({ maxLength: 300 }), { maxItems: 30 }),
       colours: Type.Array(Type.String({ maxLength: 80 }), { maxItems: 12 }),
+      colourways: optional(Type.Array(Type.String({ maxLength: 80 }), { maxItems: 12, description: "Only when it is sold in several colours: each one." })),
       hasDupatta: Type.Boolean(),
     }),
   ),
@@ -190,11 +193,27 @@ async function needShoot(id: number | undefined): Promise<Shoot> {
   return s;
 }
 
-/** Our main photo of the garment (the one checks compare against). */
-function mainPhoto(g: Garment): GarmentPhoto {
-  return lookRefs({ id: "-", brief: { id: "-", kind: "on-model" }, refs: [], anchor: false, status: "planned", attempts: [], chosen: null, verdict: null }, g, null, null)
+/** Our main photo of the garment, in the look's colourway (the one checks compare against). */
+function mainPhoto(g: Garment, colour?: string): GarmentPhoto {
+  const photos = lookRefs({ id: "-", brief: { id: "-", kind: "on-model", colour }, refs: [], anchor: false, status: "planned", attempts: [], chosen: null, verdict: null }, g, null, null)
     .filter((r) => r.role === "product")
-    .map((r) => g.photos.find((p) => p.ref === r.ref)!)[0];
+    .map((r) => g.photos.find((p) => p.ref === r.ref)!);
+  // A photo noted with the colourway beats one that names none (a shared detail).
+  if (colour) {
+    const named = photos.find((p) => namesColour(p, colour, g.spec?.colourways ?? []));
+    if (named) {
+      return named;
+    }
+  }
+  return photos[0];
+}
+
+/** A prompt error, starting with its look's id once (most already do). */
+function lookError(id: string, message: string): string {
+  if (message.startsWith(`Look ${id}:`)) {
+    return message;
+  }
+  return `Look ${id}: ${message}`;
 }
 
 function lookLine(l: ShootLook) {
@@ -433,10 +452,26 @@ async function shoot(a: P, ctx: ToolContext) {
   }
 
   const templates = templateVersion();
-  const photo = mainPhoto(garment);
   const checkOptions = { progress: ctx.progress, signal: ctx.signal };
-  let original: Promise<Raster> | undefined;
-  let originalMask: Promise<Mask> | undefined;
+  // Each colourway has its own main photo; looks of the same one share its decode and mask.
+  const originals = new Map<string, Promise<Raster>>();
+  const originalMasks = new Map<string, Promise<Mask>>();
+  function originalOf(ref: string): Promise<Raster> {
+    let raster = originals.get(ref);
+    if (!raster) {
+      raster = imageOf(ref, ctx).then((img) => decode(img.bytes, REF_EDGE));
+      originals.set(ref, raster);
+    }
+    return raster;
+  }
+  function originalMaskOf(ref: string, reference: Raster): Promise<Mask> {
+    let mask = originalMasks.get(ref);
+    if (!mask) {
+      mask = garmentMask(reference, undefined, checkOptions);
+      originalMasks.set(ref, mask);
+    }
+    return mask;
+  }
   let measureAutomatically = true;
   let capped: CapError | null = null;
   const results: Record<string, unknown>[] = [];
@@ -505,14 +540,15 @@ async function shoot(a: P, ctx: ToolContext) {
       await write();
 
       ctx.progress(`Checking ${look.id}…`);
+      const photo = mainPhoto(garment, look.brief.colour);
       let previewError: string | undefined;
       try {
         const result = await decode(made.bytes, REF_EDGE);
-        const reference = await (original ??= imageOf(photo.ref, ctx).then((img) => decode(img.bytes, REF_EDGE)));
+        const reference = await originalOf(photo.ref);
         if (images.length < 8) images.push(jpegBlock(await compareSheet(reference, result, [])));
         if (measureAutomatically) {
           const colours = await measureColours(async () => {
-            const mask = await (originalMask ??= garmentMask(reference, undefined, checkOptions));
+            const mask = await originalMaskOf(photo.ref, reference);
             if (!measureAutomatically) return null;
             return colourCheck(reference, mask, result, await garmentMask(result, undefined, checkOptions));
           }, ctx.signal);
@@ -533,6 +569,7 @@ async function shoot(a: P, ctx: ToolContext) {
         attempt: n,
         ...assetSummary(asset),
         seconds: Math.round(made.ms / 1000),
+        comparedWith: `${photo.ref} (${photo.view})`,
         colours: attempt.colours ?? "Automatic colour measurement unavailable. Check the colours visually.",
         ...(previewError ? { previewError } : {}),
         ...(made.text ? { modelSaid: made.text.slice(0, 300) } : {}),
@@ -568,7 +605,7 @@ async function shoot(a: P, ctx: ToolContext) {
   return {
     text: [
       results.some((r) => r.ref)
-        ? `Compare each saved result with our main photo (${photo.ref}, ${photo.view}). Where a compare sheet is shown, our photo is left and the result is right. Judge it against the garment spec: colour, every motif's size and placement, embroidery, neckline, sleeves and cuffs, length and hem, flare, the dupatta and its border, bottoms, anything added or missing. Zoom with check (details); fix colour drift with photo_edit colour_match and small defects with photo_edit remove (both free); shoot again only for a wrong garment detail (plan the look again with corrections and detailRefs). Then choose.`
+        ? `Compare each saved result with our main photo of it (comparedWith). Where a compare sheet is shown, our photo is left and the result is right. Judge it against the garment spec: colour, every motif's size and placement, embroidery, neckline, sleeves and cuffs, length and hem, flare, the dupatta and its border, bottoms, anything added or missing. Zoom with check (details); fix colour drift with photo_edit colour_match and small defects with photo_edit remove (both free); shoot again only for a wrong garment detail (plan the look again with corrections and detailRefs). Then choose.`
         : "",
       cap
         ? `${cap.message} ${plural(waiting.length, "look")} (${waiting.map((l) => l.id).join(", ")}) wait in shoot ${s.id}${cap.resetAt ? `; it comes back at about ${clock(cap.resetAt)} IST` : ""}. They stay waiting until the owner says to continue; then shoot again.`
@@ -638,7 +675,7 @@ async function plan(a: P, ctx: ToolContext) {
       const prompt = renderLook({ look: look.brief, garment: { name: garment.name, spec: garment.spec!, hasBack: hasBack(garment) }, model: persona?.description ?? null, refs });
       prompts.push({ look: lookLine(look), images: refs.map((r, i) => `${i + 1} ${r.role}${r.view ? ` (${r.view})` : ""}: ${r.ref}`), prompt });
     } catch (err) {
-      if (err instanceof PromptError) throw new ToolError(`Look ${look.id}: ${err.message}`);
+      if (err instanceof PromptError) throw new ToolError(lookError(look.id, err.message));
       throw err;
     }
   }
@@ -673,7 +710,8 @@ async function check(a: P, ctx: ToolContext) {
   if (!a.result) throw new ToolError("Which picture? (result: its ref)");
   const s = a.shoot ? await needShoot(a.shoot) : null;
   const garment = a.garment || s?.garmentKey ? await needGarment(a.garment ?? s?.garmentKey) : null;
-  const originalRef = a.original ?? (garment ? mainPhoto(garment).ref : null);
+  const checked = s?.looks.find((l) => l.id === a.look);
+  const originalRef = a.original ?? (garment ? mainPhoto(garment, checked?.brief.colour).ref : null);
   if (!originalRef) throw new ToolError("Compare with which photo? (original, or the garment/shoot it belongs to)");
 
   ctx.progress("Reading both pictures…");
@@ -866,9 +904,9 @@ export const photoshoot = defineTool({
     "Everything else is free code. Order: gather -> zoom -> spec -> plan -> shoot -> check -> fix (photo_edit) or retake -> choose.",
     "gather: every photo of the product as assets: product (OMS SKU, product id, Amazon seller SKU or ASIN: the OMS photo and every Amazon catalogue view), store (paribelle.in product), refs (chat:/asset: photos); garment names it (default the SKU). Shows them all.",
     "zoom: crops (ref + box) shown large, saved nowhere: look closely at prints, borders, embroidery, neckline, cuffs.",
-    "spec: the garment spec, written once after studying every photo (summary: pieces, fabric, colours, each motif with its size and placement, neckline, sleeves, length, flare, dupatta, bottoms; keep: the details that must survive, one each; colours as seen in daylight; hasDupatta) and views (ref + what it shows: front, back, side, detail, worn, mirror selfie, flat). No back photo = no back view is ever made.",
+    "spec: the garment spec, written once after studying every photo (summary: pieces, fabric, colours, each motif with its size and placement, neckline, sleeves, length, flare, dupatta, bottoms; keep: the details that must survive, one each; colours as seen in daylight; colourways only when it is sold in several colours, each photo's colourway then named in its view note; hasDupatta) and views (ref + what it shows: front, back, side, detail, worn, mirror selfie, flat). No back photo = no back view is ever made.",
     "plan (free): a shoot's looks; renders each prompt from the templates and lists the images sent with their roles. Look: id, kind (on-model | flat-lay | ghost | detail | recast), change (recast: model | remove-phone | to-on-model | to-flat-lay | setting) + source,",
-    "framing, fullLength, angle, pose, expression, detail (detail looks), setting, light, camera, styling, mood, aspect (default 3:4), size (1K | 2K default | 4K), thinking (high for hard ones), direction (the owner's words, verbatim), corrections (for a retake),",
+    "colour (required when the spec has colourways: the one this look shows; only that colourway's photos are sent and checked), framing, fullLength, angle, pose, expression, detail (detail looks), setting, light, camera, styling, mood, aspect (default 3:4), size (1K | 2K default | 4K), thinking (high for hard ones), direction (the owner's words, verbatim), corrections (for a retake),",
     "detailRefs (close-up crops to copy exactly), style (mood images), anchor (default true: later worn looks match the set's first chosen worn look), brand (false drops PariBelle's look). persona: a persona id. Without shoot, plan starts a new shoot; plan again with this chat's shoot and the same look id to change a look (another garment's or chat's shoot is left alone and a new one starts).",
     "shoot: makes the shoot's planned/waiting/failed looks (or lookIds), one image each, two at a time; ALWAYS asks the owner first (the card shows the looks and what they cost). Each result is checked against our main photo (compare sheet + ΔE00).",
     "If the limit runs out, the rest wait in the shoot until the owner says continue (then shoot again). check (free): a compare sheet of any result against the original with zoomed detail pairs (details: name + box on each) and the garment's colours (garmentBox: the garment alone); verdict saves your judgement on that attempt.",
