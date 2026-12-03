@@ -7,6 +7,7 @@ import { seelieGarments, seeliePersonas, seelieShoots } from "@/db/schema";
 
 import { removeAsset } from "../media/files";
 import { photosForLook } from "./colourway";
+import { cropsOnly } from "./detail-refs";
 import type { GarmentSpec, LookBrief, PromptRef, RefRole } from "./prompts";
 
 /**
@@ -287,7 +288,7 @@ export function lookRefs(look: ShootLook, garment: Garment, persona: Persona | n
 
   // At least one product photo; the look's detail crops take the rest of the room first.
   const objects = MAX_OBJECT_REFS - (source ? 1 : 0);
-  const details = look.refs.filter((r) => r.role === "detail").slice(0, objects - 1);
+  const details = cropsOnly(look.refs.filter((r) => r.role === "detail"), garment.photos).slice(0, objects - 1);
   const detailLook = look.brief.kind === "detail";
   const ours = photosForLook(garment.photos, look.brief.colour, garment.spec?.colourways ?? []);
   const photos = [...ours].sort((a, b) => {
