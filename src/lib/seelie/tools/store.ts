@@ -10,6 +10,8 @@ import { parseVariantTitle, sortSizes } from "@/lib/variant-title";
 import { STORE_VENDOR_ID, storeApiUrl, storeDocs, StoreError, storeFetch, type StoreMethod } from "../store";
 import { fetchImage, toJpeg } from "./images";
 import { imageOf } from "./photo";
+import { missingProductText } from "./store-lookup";
+import { missingRouteText, routeLines } from "./store-routes";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { listRefs, num, plural, StringEnum } from "./util";
 
@@ -126,7 +128,15 @@ export async function getProduct(id: string): Promise<StoreProduct> {
   const product = /^[0-9a-f-]{36}$/i.test(ref)
     ? await call<StoreProduct>("GET", `/products/${ref}`)
     : await call<StoreProduct>("GET", `/products/slug/${encodeURIComponent(ref)}`);
-  if (!product?.id) throw new ToolError(`No store product ${ref}.`);
+  if (!product?.id) {
+    let catalogue: StoreProduct[] = [];
+    try {
+      catalogue = await allProducts();
+    } catch {
+      // Without the catalogue the line just can't name a likely product.
+    }
+    throw new ToolError(missingProductText(ref, catalogue));
+  }
   product.productVariants = await call<StoreVariant[]>("GET", `/products/${product.id}/variants`);
   return product;
 }
@@ -921,16 +931,7 @@ export const storeApiRoutes = defineTool({
       throw new ToolError(err instanceof Error ? err.message : String(err));
     }
     if (a.schema) return { data: doc.components?.schemas?.[a.schema] ?? `No schema ${a.schema}.` };
-    const f = a.filter?.toLowerCase();
-    const lines: string[] = [];
-    for (const [path, methods] of Object.entries(doc.paths)) {
-      for (const [method, op] of Object.entries(methods)) {
-        const line = `${method.toUpperCase()} ${path.replace(/^\/api\/v1/, "")}${op.summary ? ` — ${op.summary}` : ""}${op.tags?.length ? ` [${op.tags.join(", ")}]` : ""}${
-          op.parameters?.length ? ` (${op.parameters.map((p) => `${p.in}:${p.name}${p.required ? "*" : ""}`).join(", ")})` : ""
-        }`;
-        if (!f || line.toLowerCase().includes(f)) lines.push(line);
-      }
-    }
+    const lines = routeLines(doc, a.filter);
     return { text: lines.length ? lines.join("\n") : "No route matches." };
   },
 });
@@ -957,7 +958,24 @@ export const storeApi = defineTool({
     if (/^\/?(auth|users\/me\/password)/.test(a.path.replace(/^\/api\/v1/, "").replace(/^\//, "")) && a.method !== "GET") {
       throw new ToolError("Sign-in and password routes aren't for Seelie.");
     }
-    return { data: await call(a.method, a.path, { query: a.query, body: a.body, signal: ctx.signal }) };
+    try {
+      return { data: await call(a.method, a.path, { query: a.query, body: a.body, signal: ctx.signal }) };
+    } catch (err) {
+      throw await withRouteHint(err, a.path);
+    }
   },
 });
+
+/** A "Cannot GET /api/v1/…" error gets the real routes that start the same way. */
+async function withRouteHint(err: unknown, path: string): Promise<unknown> {
+  if (!(err instanceof ToolError) || !/Cannot (GET|POST|PUT|PATCH|DELETE) /.test(err.message)) {
+    return err;
+  }
+  try {
+    const doc = await storeDocs();
+    return new ToolError(missingRouteText(err.message, path, doc));
+  } catch {
+    return err;
+  }
+}
 

@@ -16,7 +16,8 @@ import { addPublished, getVideo, publishedOf, versionOf, versionsOf, type VideoR
 import { storeApiUrl, StoreError, storeFetch } from "../store";
 import { whiteCheck } from "../studio/edit";
 import { decode, toCanvas } from "../studio/raster";
-import { amazonAccount, amazonAdapter } from "./catalogue";
+import { isAmazonNotFound, noAmazonListingText } from "./amazon-errors";
+import { amazonAccount, amazonAdapter, amazonSkuOf } from "./catalogue";
 import { toJpeg } from "./images";
 import { imageOf } from "./photo";
 import { getProduct, isVideoUrl, money, uploadJpegs, type StoreVariant } from "./store";
@@ -231,14 +232,15 @@ async function omsPhoto(a: { product?: string; ref?: string }, ctx: ToolContext)
 type AmazonPhotoArgs = { sku?: string; images?: { slot: (typeof SLOTS)[number]; ref: string }[]; accountId?: number; preview?: boolean; allowGenerated?: boolean };
 
 async function amazonPhotos(a: AmazonPhotoArgs, ctx: ToolContext) {
-  const sku = a.sku?.trim();
-  if (!sku || !a.images?.length) throw new ToolError("Which listing (sku: the Amazon seller SKU) and which photos (images: slot + ref)?");
+  const ourSku = a.sku?.trim();
+  if (!ourSku || !a.images?.length) throw new ToolError("Which listing (sku: the Amazon seller SKU) and which photos (images: slot + ref)?");
   const slots = a.images.map((i) => i.slot);
   if (new Set(slots).size !== slots.length) throw new ToolError("Two photos are for the same slot.");
   if (!a.preview && !storeApiUrl()) throw new ToolError("Amazon fetches each photo from a public URL, and paribelle.in's image host (where they go) isn't connected here.");
   const account = await amazonAccount(a.accountId);
   const adapter = amazonAdapter(account);
   if (!adapter.sellerId) throw new ToolError("This Amazon account has no seller id saved.");
+  const sku = await amazonSkuOf(account.id, ourSku);
   const path = `/listings/2021-08-01/items/${adapter.sellerId}/${encodeURIComponent(sku)}`;
   const amazonError = (err: unknown) => {
     const e = err as { message?: string; body?: string };
@@ -248,6 +250,9 @@ async function amazonPhotos(a: AmazonPhotoArgs, ctx: ToolContext) {
   try {
     listing = await adapter.call("GET", path, { query: { marketplaceIds: adapter.marketplace, includedData: "summaries" } });
   } catch (err) {
+    if (isAmazonNotFound(err)) {
+      throw new ToolError(noAmazonListingText(sku, ourSku));
+    }
     throw amazonError(err);
   }
   const productType = listing.summaries?.[0]?.productType;
@@ -307,7 +312,7 @@ export const photoPublish = defineTool({
   description: [
     "Send finished photos (chat:N or asset:N) out. They go live straight away, so publish only what they asked for.",
     "to 'oms': the OMS catalogue photo of a product (product: OMS SKU or id; ref): uploaded to paribelle.in's image host, with a copy kept on this server that the OMS shows.",
-    "to 'amazon': an Amazon listing's image slots (sku: the seller SKU; images: slot main or 1-8, and ref), uploaded to paribelle.in's host and set on the listing",
+    "to 'amazon': an Amazon listing's image slots (sku: the seller SKU, or our OMS SKU; images: slot main or 1-8, and ref), uploaded to paribelle.in's host and set on the listing",
     "(main_product_image_locator / other_product_image_locator_N by JSON Patch). The main slot is refused unless code finds a pure white background to the edges,",
     "and refused for a picture the image model made (or one edited from it) unless the owner says otherwise (allowGenerated). preview: what would be sent, nothing uploaded.",
     "paribelle.in product photos go through store_update_products (images take asset:N). Flipkart, Meesho and JioMart have no API here: make the files in their sizes and the owner downloads them.",
