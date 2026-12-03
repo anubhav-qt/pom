@@ -27,7 +27,9 @@ import { editRestockItems, fillRestockItems, rebuildRestockPlan, restockPlan as 
 
 import { notAmazonError } from "./account-text";
 import { AMAZON_BRAND, withOurBrand } from "./amazon-brand";
-import { defineTool, ToolError } from "./types";
+import { isDefinitionPath, schemaUrl, summariseDefinition } from "./amazon-definition";
+import { fetchPublic } from "./images";
+import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, ist, listRefs, num, plural, StringEnum } from "./util";
 
 /** A product as people say it: our id, or a SKU (ours or a marketplace's). */
@@ -613,6 +615,25 @@ export const catalogueLink = defineTool({
   },
 });
 
+/** A product type's definition with its rules file read and summed up (see amazon-definition.ts). */
+async function definitionRules(definition: unknown, ctx: ToolContext) {
+  const url = schemaUrl(definition);
+  if (!url) {
+    return definition;
+  }
+  ctx.progress("Reading Amazon's rules for this product type…");
+  try {
+    const file = await fetchPublic(url, ctx.signal, { maxBytes: 40 * 1024 * 1024, timeoutMs: 60_000, accept: "application/json" });
+    const schema: unknown = JSON.parse(file.bytes.toString("utf8"));
+    return summariseDefinition(definition, schema);
+  } catch (err) {
+    let reason = err instanceof Error ? err.message : String(err);
+    // The signed URL means nothing to the owner: name it plainly.
+    reason = reason.replace(/https?:\/\/\S+/g, "the file");
+    throw new ToolError(`Amazon's rules file for this product type couldn't be read (${reason}). Try again in a minute.`);
+  }
+}
+
 export const amazonApi = defineTool({
   name: "amazon_api",
   label: "Amazon SP-API",
@@ -621,6 +642,7 @@ export const amazonApi = defineTool({
     "catalog items (/catalog/2022-04-01/items/{asin}?marketplaceIds=…&includedData=attributes,images,summaries,relationships),",
     "a listing (/listings/2021-08-01/items/{sellerId}/{sku}?marketplaceIds=…&includedData=summaries,attributes,issues,offers,fulfillmentAvailability),",
     "pricing, fees estimates, reports, notifications. {marketplaceId} and {sellerId} in the path or query are filled in.",
+    "A product type's rules (/definitions/2020-09-01/productTypes/{type}?marketplaceIds=…) come back as a short summary: the required fields with their allowed values, and the fields required only in some cases.",
     "GET only reads. Any other method CHANGES Amazon (prices, listings, stock) straight away, without asking; prefer a PATCH with a narrow",
     "JSON Patch, and read the listing first so the change is exact.",
     `Our listings are under the brand ${AMAZON_BRAND}, never Generic: a listing PUT or PATCH that sets a brand has it set to ${AMAZON_BRAND} for you.`,
@@ -635,7 +657,7 @@ export const amazonApi = defineTool({
   kind: (a) => (a.method === "GET" ? "read" : "market"),
   ownerOnly: true,
   summary: (a) => `${a.method} ${a.path}${a.body !== undefined ? ` ${JSON.stringify(a.body).slice(0, 200)}` : ""}`,
-  async execute(a) {
+  async execute(a, ctx) {
     if (!a.path.startsWith("/") || a.path.includes("..")) throw new ToolError("The path starts with / (e.g. /catalog/2022-04-01/items/…).");
     const account = await amazonAccount(a.accountId);
     const adapter = amazonAdapter(account);
@@ -652,6 +674,9 @@ export const amazonApi = defineTool({
     const branded = withOurBrand(a.method, path, a.body, adapter.marketplace);
     try {
       const data = await adapter.call(a.method, path, { query, body: branded.body });
+      if (a.method === "GET" && isDefinitionPath(path)) {
+        return { data: await definitionRules(data, ctx) };
+      }
       return { data: branded.was ? { brandSetTo: `${AMAZON_BRAND} (the call said ${branded.was})`, response: data } : data };
     } catch (err) {
       const e = err as { message?: string; body?: string };
