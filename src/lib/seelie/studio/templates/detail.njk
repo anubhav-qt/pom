@@ -1,7 +1,7 @@
 {% extends "base.njk" %}
 
 {% block shot %}
-A premium close-up detail photograph for Paribelle, an Indian women's ethnic wear label: a {{ shot.framing }} of the {{ shot.detail }} of the {{ garment.name }}, reproduced exactly from the close-up product image.
+A premium close-up detail photograph for Paribelle, an Indian women's ethnic wear label: a {{ shot.framing }} of the {{ shot.detail }} of the {{ garment.name }}, reproduced exactly from {% if hasCloseUp %}the close-up product images{% else %}the product images, enlarged{% endif %}.
 {% endblock %}
 
 {% block subject %}

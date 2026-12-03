@@ -6,6 +6,9 @@ import path from "node:path";
 
 import nunjucks from "nunjucks";
 
+import { cameraLine } from "./camera";
+import { andList, colourwayFor, lockColours, namesColour } from "./colourway";
+
 /**
  * Photoshoot prompts: Seelie fills the slots (what the shot is, where, the light, the
  * owner's words) and the Nunjucks templates in templates/ (Jinja2 syntax) turn them into
@@ -30,6 +33,8 @@ export interface GarmentSpec {
   keep: string[];
   /** Its colours as they look in good daylight ("deep maroon", "antique gold"). */
   colours: string[];
+  /** The colourways it is sold in, when more than one; each look then shows one of them. */
+  colourways?: string[];
   hasDupatta: boolean;
 }
 
@@ -47,6 +52,8 @@ export interface LookBrief {
   id: string;
   kind: LookKind;
   change?: RecastChange;
+  /** The colourway this look shows, when the garment has several. */
+  colour?: string;
   framing?: string;
   fullLength?: boolean;
   angle?: string;
@@ -157,6 +164,16 @@ export function renderLook(input: RenderInput): string {
   if (look.kind === "recast" && !input.refs.some((r) => r.role === "source")) throw new PromptError(`Look ${look.id}: a recast needs the source photograph (source).`);
   if (look.kind === "recast" && look.change === "setting" && !look.setting?.trim()) throw new PromptError(`Look ${look.id}: which new setting?`);
   if (!input.refs.some((r) => r.role === "product" || r.role === "source")) throw new PromptError("A shoot needs the product's own photographs.");
+  const colourways = garment.spec.colourways ?? [];
+  const way = colourwayFor(look.colour, colourways);
+  if ("error" in way) throw new PromptError(`Look ${look.id}: ${way.error}`);
+  const colour = way.colour;
+  if (colour && !input.refs.some((r) => r.role === "product" && namesColour({ view: r.view ?? "", note: r.note }, colour, colourways))) {
+    throw new PromptError(`Look ${look.id}: no product photo is noted as ${colour}. Name each photo's colourway in its note (spec views), or gather a photo of it.`);
+  }
+  const colours = garment.spec.colours.map((c) => c.trim()).filter(Boolean);
+  let lock = { shown: colours, others: [] as string[] };
+  if (colour) lock = lockColours(colour, colours, colourways);
   const worn = look.kind === "on-model" || (look.kind === "recast" && look.change !== "to-flat-lay");
 
   const slots = {
@@ -175,7 +192,8 @@ export function renderLook(input: RenderInput): string {
     model: input.model?.trim() || DEFAULT_MODEL,
     setting: look.setting ?? d.setting ?? null,
     light: look.light ?? d.light ?? null,
-    camera: look.camera ?? d.camera ?? null,
+    camera: cameraLine(look.camera, d.camera ?? null),
+    hasCloseUp: input.refs.some((r) => r.role === "detail" || (r.role === "product" && /detail|close/i.test(r.view ?? ""))),
     styling: look.styling?.replace(/[.\s]+$/, "") ?? null,
     mood: look.mood ?? null,
     aspect: look.aspect ?? "3:4",
@@ -186,7 +204,9 @@ export function renderLook(input: RenderInput): string {
       name: garment.name,
       spec: garment.spec.summary.trim(),
       keep: garment.spec.keep.map((k) => k.trim().replace(/[.;\s]+$/, "")).filter(Boolean),
-      colours: garment.spec.colours.map((c) => c.trim()).filter(Boolean),
+      colour,
+      colours: andList(lock.shown),
+      otherColourways: andList(lock.others),
       hasDupatta: garment.spec.hasDupatta,
       hasBack: garment.hasBack,
     },
