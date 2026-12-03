@@ -21,6 +21,7 @@ import {
   type GarmentSpec,
   type LookBrief,
 } from "../studio/prompts";
+import { planTarget } from "../studio/plan-into";
 import { crop, decode, preview, type Mask, type Raster } from "../studio/raster";
 import {
   anchorOf,
@@ -605,15 +606,14 @@ async function lookFrom(l: LookT, prev: ShootLook | undefined, ctx: ToolContext)
 }
 
 async function plan(a: P, ctx: ToolContext) {
-  const prev = a.shoot ? await needShoot(a.shoot) : null;
-  const garment = await needGarment(a.garment ?? prev?.garmentKey, { spec: true });
-  // Planning into another chat's shoot, or a shoot of another garment, rewrites the owner's
-  // earlier work: a new garment or a new chat gets a new shoot.
-  if (prev && prev.garmentKey && prev.garmentKey !== garment.key) {
-    throw new ToolError(`Shoot ${prev.id} "${prev.title}" is of another garment (${prev.garmentKey}), so nothing was changed. Leave shoot out to start a new shoot for ${garment.name}.`);
-  }
-  if (prev && prev.chatId && prev.chatId !== ctx.chatId) {
-    throw new ToolError(`Shoot ${prev.id} "${prev.title}" belongs to another chat, so nothing was changed. Leave shoot out to start a new shoot in this chat.`);
+  const named = a.shoot ? await getShoot(a.shoot) : null;
+  const garment = await needGarment(a.garment ?? named?.garmentKey, { spec: true });
+  // Another garment's or another chat's shoot is left alone: the plan starts a new shoot.
+  const target = planTarget(a.shoot, named, garment.key, ctx.chatId);
+  const prev = target.into;
+  let note: string | null = null;
+  if (!target.into) {
+    note = target.note;
   }
   const personaId = a.persona ?? prev?.personaId ?? null;
   const persona = personaId ? await getPersona(personaId) : null;
@@ -650,6 +650,7 @@ async function plan(a: P, ctx: ToolContext) {
   const worn = looks.filter((l) => isWorn(l.brief));
   return {
     text: [
+      note ?? "",
       `Shoot ${s.id} "${s.title}": ${plural(toShoot.length, "look")} to shoot, one image each (${toShoot.map(lookLine).join(", ")}).`,
       fmtBudget(budget),
       !persona && worn.length > 1 && !worn.some((l) => l.chosen)
@@ -862,7 +863,7 @@ export const photoshoot = defineTool({
     "spec: the garment spec, written once after studying every photo (summary: pieces, fabric, colours, each motif with its size and placement, neckline, sleeves, length, flare, dupatta, bottoms; keep: the details that must survive, one each; colours as seen in daylight; hasDupatta) and views (ref + what it shows: front, back, side, detail, worn, mirror selfie, flat). No back photo = no back view is ever made.",
     "plan (free): a shoot's looks; renders each prompt from the templates and lists the images sent with their roles. Look: id, kind (on-model | flat-lay | ghost | detail | recast), change (recast: model | remove-phone | to-on-model | to-flat-lay | setting) + source,",
     "framing, fullLength, angle, pose, expression, detail (detail looks), setting, light, camera, styling, mood, aspect (default 3:4), size (1K | 2K default | 4K), thinking (high for hard ones), direction (the owner's words, verbatim), corrections (for a retake),",
-    "detailRefs (close-up crops to copy exactly), style (mood images), anchor (default true: later worn looks match the set's first chosen worn look), brand (false drops PariBelle's look). persona: a persona id. Plan again with the same shoot and look id to change a look.",
+    "detailRefs (close-up crops to copy exactly), style (mood images), anchor (default true: later worn looks match the set's first chosen worn look), brand (false drops PariBelle's look). persona: a persona id. Without shoot, plan starts a new shoot; plan again with this chat's shoot and the same look id to change a look (another garment's or chat's shoot is left alone and a new one starts).",
     "shoot: makes the shoot's planned/waiting/failed looks (or lookIds), one image each, two at a time; ALWAYS asks the owner first (the card shows the looks and what they cost). Each result is checked against our main photo (compare sheet + ΔE00).",
     "If the limit runs out, the rest wait in the shoot until the owner says continue (then shoot again). check (free): a compare sheet of any result against the original with zoomed detail pairs (details: name + box on each) and the garment's colours (garmentBox: the garment alone); verdict saves your judgement on that attempt.",
     "choose: the picture a look keeps (an attempt, or the photo_edit fix of one), with its verdict. cast: personas (recurring models): list | save (name, description, pictures: face first then full length, boxes crop them) | sheet (a new model sheet from description: costs 1 image, asks) | remove.",

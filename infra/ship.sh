@@ -86,6 +86,7 @@ step_test() {
   say "test"
   [ -d node_modules ] || npm ci
   npm run typecheck
+  npm test
   # The sync's tests run in Linux containers, so from an LF checkout of this commit.
   local tree ok=yes
   tree=$(mktemp -d)

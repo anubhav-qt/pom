@@ -165,7 +165,7 @@ export const videoPublish = defineTool({
     version: optional(Type.Integer({ description: "Default: its latest final." })),
     to: StringEnum(["paribelle"]),
     product: optional(Type.String()),
-    colours: optional(Type.Array(Type.String(), { maxItems: 40 })),
+    colours: optional(Type.Array(Type.String(), { maxItems: 40, description: "Default every colour; [] for the product's gallery only." })),
   }),
   kind: "store",
   ownerOnly: true,

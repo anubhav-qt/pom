@@ -63,6 +63,7 @@ it takes, its thinking and each tool's result. It asks before it changes anythin
 - Parts of a request that don't need each other go to up to 4 helpers that work at the same time. Each helper has Seelie's tools and runs on Gemini 3.8 Flash when Antigravity serves it, at a thinking level Seelie picks for its job. Each helper shows as a card with its steps and its answer, and its changes ask like any other.
 - Chats are saved and Seelie names them. The composer shows how much of the model's context the chat uses. A reply keeps running when you close the tab and picks up where it was when you come back, and a note anywhere in the OMS says when it's done.
 - A job shows its plan as a checklist (one live card per job on a phone), and the box stays pinned at the bottom. Type while Seelie works: the message steers the job it's on, and more wait in a queue. Change a post's caption, an ad's budget or a shoot's looks on the approval card before saying yes; take back a change with Undo on its card; draw boxes with notes on a photo or a video frame; rate what Seelie made; and @ a product or an order so it never has to guess which one.
+- GPT models fill in every field of a tool call, so on them every optional field also takes null, and blank values (null, empty text, empty lists) are dropped before the call is checked against the tool's own schema (`src/lib/seelie/tool-args.ts`).
 - Seelie runs on the ThinkPad, next to CLIProxyAPI. On the Vercel fallback it shows offline.
 
 ## The rest of POM
@@ -114,6 +115,7 @@ in `.seelie-media/`.
 | Command | |
 |---|---|
 | `npm run typecheck` / `npm run build` | Check and build |
+| `npm test` | Unit tests (`src/**/*.test.ts`) |
 | `npm run check:amazon` / `check:amazon:full` | Test the Amazon connection |
 | `npm run backfill:amazon -- --from 2026-01-01` | Pull past orders from reports |
 | `npm run reconcile:amazon` | Repair order statuses against Amazon |
