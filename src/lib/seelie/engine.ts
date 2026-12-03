@@ -26,6 +26,7 @@ import { summarySection } from "./compact";
 import { HELPER_MAX_CALLS, helperModel, helperSection, helpersReport, helpersSection, helpersTool, type HelperJob } from "./helpers";
 import { assetSummary } from "./media/files";
 import { MENTION_NOTE } from "./mentions";
+import { plainModelError } from "./model-error";
 import { streamWithModelFetch } from "./model-fetch";
 import { hydrateVideos } from "./media/watch";
 import { nameChat, provisionalTitle } from "./naming";
@@ -683,7 +684,7 @@ async function finish(run: LiveRun, failure?: unknown) {
     status = "aborted";
   } else if (last?.stopReason === "error") {
     status = "error";
-    error = last.errorMessage ?? "The model answered with an error.";
+    error = plainModelError(last.errorMessage ?? "The model answered with an error.", new Date());
   }
 
   // Anything left unfinished ends with the run.
