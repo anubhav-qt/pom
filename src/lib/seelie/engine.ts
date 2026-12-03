@@ -2,7 +2,6 @@ import "server-only";
 
 import { Agent, type AgentEvent, type AgentTool, type BeforeToolCallResult } from "@paribelle/pi-agent";
 import {
-  streamSimple,
   Type,
   type Api,
   type AssistantMessage,
@@ -27,6 +26,7 @@ import { summarySection } from "./compact";
 import { HELPER_MAX_CALLS, helperModel, helperSection, helpersReport, helpersSection, helpersTool, type HelperJob } from "./helpers";
 import { assetSummary } from "./media/files";
 import { MENTION_NOTE } from "./mentions";
+import { streamWithModelFetch } from "./model-fetch";
 import { hydrateVideos } from "./media/watch";
 import { nameChat, provisionalTitle } from "./naming";
 import { PROCESS_TAG, processAlive } from "./proc";
@@ -885,7 +885,7 @@ async function runHelper(
       tools: run.seelieTools.filter((t) => t.name !== PLAN_TOOL).map((t) => agentTool(run, t, pick.model, scope)),
       messages: [],
     },
-    streamFn: streamSimple,
+    streamFn: streamWithModelFetch,
     getApiKey: () => config.apiKey,
     sessionId: `${run.chatId}:${scope.parent}:${scope.helper}`,
     toolExecution: "parallel",
@@ -1144,7 +1144,7 @@ export async function startRun(user: User, input: StartRunInput): Promise<Starte
       tools: [...seelieTools.map((t) => agentTool(run, t, model)), helpersAgentTool(run)],
       messages: modelHistory,
     },
-    streamFn: streamSimple,
+    streamFn: streamWithModelFetch,
     getApiKey: () => config.apiKey,
     sessionId: chatId,
     toolExecution: "parallel",

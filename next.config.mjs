@@ -106,8 +106,11 @@ const nextConfig = {
    * import `pdf.worker.mjs` from the chunk directory and fails at runtime. Kept
    * external it resolves from node_modules normally, which is the only way
    * label splitting works inside a route handler.
+   *
+   * undici is Seelie's model fetch (src/lib/seelie/model-fetch.ts): kept as the
+   * package itself, the same code Node runs its own fetch on.
    */
-  serverExternalPackages: ["pdf-lib", "xlsx", "pdfjs-dist", "@napi-rs/canvas", "ffmpeg-static", "onnxruntime-node", "nunjucks", "mupdf"],
+  serverExternalPackages: ["pdf-lib", "xlsx", "pdfjs-dist", "@napi-rs/canvas", "ffmpeg-static", "onnxruntime-node", "nunjucks", "mupdf", "undici"],
 
   /**
    * pdfjs loads its worker with a dynamic import it builds at runtime, which
