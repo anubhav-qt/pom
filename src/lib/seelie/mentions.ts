@@ -5,6 +5,7 @@ import { and, desc, eq, ilike, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, products } from "@/db/schema";
 
+import { channelName } from "./tools/account-text";
 import type { Mention } from "./types";
 
 /**
@@ -19,8 +20,6 @@ export const MENTION_NOTE =
 const ID = /^[^)\s]{1,80}$/;
 const label = (s: string) => s.replace(/[[\]()\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
 const like = (q: string) => `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
-
-const CHANNEL: Record<string, string> = { amazon: "Amazon", flipkart: "Flipkart", meesho: "Meesho", jiomart: "JioMart", paribelle: "paribelle.in" };
 
 export async function findMentions(q: string): Promise<Mention[]> {
   const term = q.trim().slice(0, 60);
@@ -52,7 +51,7 @@ export async function findMentions(q: string): Promise<Mention[]> {
         (o): Mention => ({
           kind: "order",
           label: o.id,
-          sub: [CHANNEL[o.channel] ?? o.channel, o.buyer, o.city, day.format(o.at), o.status.replace(/_/g, " ")].filter(Boolean).join(" · "),
+          sub: [channelName(o.channel), o.buyer, o.city, day.format(o.at), o.status.replace(/_/g, " ")].filter(Boolean).join(" · "),
           image: null,
           token: `@[${label(o.buyer ? `${o.id} (${o.buyer})` : o.id)}](order:${o.id})`,
         }),

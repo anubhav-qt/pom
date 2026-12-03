@@ -25,6 +25,7 @@ import { adjustStock, pushInventoryToChannels, sellableQuantity } from "@/lib/in
 import { recomputeReserved } from "@/lib/sync";
 import { editRestockItems, fillRestockItems, rebuildRestockPlan, restockPlan as currentRestockPlan } from "@/app/(app)/orders/planner";
 
+import { notAmazonError } from "./account-text";
 import { AMAZON_BRAND, withOurBrand } from "./amazon-brand";
 import { defineTool, ToolError } from "./types";
 import { accountsFor, ist, listRefs, num, plural, StringEnum } from "./util";
@@ -506,7 +507,10 @@ export function amazonAdapter(account: ChannelAccount): AmazonAdapter {
 
 export async function amazonAccount(accountId?: number) {
   const accounts = (await accountsFor(accountId)).filter((a) => a.channel === "amazon");
-  if (accounts.length === 0) throw new ToolError("No Amazon account is connected.");
+  if (accounts.length === 0) {
+    const all = await db.select().from(channelAccounts);
+    throw new ToolError(notAmazonError(accountId, all));
+  }
   return accounts[0];
 }
 
