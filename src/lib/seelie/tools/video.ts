@@ -36,6 +36,7 @@ import { contactSheet } from "../media/sheet";
 import { PALETTE, templateDocs } from "../media/templates";
 import { describeClip, WATCH_MAX_SECONDS, WATCH_REF, watchBlock } from "../media/watch";
 import { fetchPublic, toJpeg } from "./images";
+import { infoRefs } from "./info-refs";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { optional, plural, StringEnum } from "./util";
 
@@ -144,7 +145,7 @@ export const videoAssets = defineTool({
       : a.action === "add_font"
         ? `Add font ${a.family ?? ""}`
         : a.action === "info"
-          ? `About ${a.refs?.join(", ") ?? ""}`
+          ? `About ${infoRefs(a.refs, a.ref).join(", ")}`
           : a.action === "save_frame"
             ? `Still from ${a.ref} at ${a.at ?? 0} s`
             : a.action === "songs"
@@ -178,11 +179,12 @@ export const videoAssets = defineTool({
         }
 
         case "info": {
-          if (!a.refs?.length) throw new ToolError("Which refs?");
+          const refs = infoRefs(a.refs, a.ref);
+          if (refs.length === 0) throw new ToolError("Which refs? Name them in refs, e.g. refs: [\"song:12\"].");
           const out: unknown[] = [];
           const images: ImageContent[] = [];
           const cache = await mediaFolder("cache");
-          for (const raw of a.refs) {
+          for (const raw of refs) {
             const ref = raw.trim();
             if (!REF_PATTERN.test(ref)) {
               out.push({ ref, error: "not a ref" });
