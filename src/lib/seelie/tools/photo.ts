@@ -70,6 +70,7 @@ import { select } from "../studio/select";
 import { getSpec, listSpecs, removeSpec, saveSpec } from "../studio/specs";
 import { MAX_UPSCALE_INPUT, upscale } from "../studio/upscale";
 import { removeWatermark } from "../studio/watermark";
+import { editFailureText, type EditFailure } from "./edit-failures";
 import { publicHttps } from "./images";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { optional, plural, StringEnum, todayIst } from "./util";
@@ -789,6 +790,7 @@ export const photoEdit = defineTool({
     if (!refs.length) throw new ToolError("Which photos (refs)? Or start from a canvas step.");
 
     const results: unknown[] = [];
+    const failures: EditFailure[] = [];
     const images: ImageContent[] = [];
     for (const [i, ref] of refs.entries()) {
       const prefix = refs.length > 1 ? `${i + 1} of ${refs.length}: ` : "";
@@ -847,13 +849,17 @@ export const photoEdit = defineTool({
         results.push({ from: ref, ...assetSummary(row), kb: Math.round(file.bytes.length / 1024), notes: run.notes, ...(kept.length ? { kept } : {}) });
         if (images.length < 8) images.push(jpegBlock(await preview(cur, 1024)));
       } catch (err) {
-        if (err instanceof ToolError || err instanceof MediaError) results.push({ from: ref, error: err.message, notes: run.notes });
-        else throw err;
+        if (err instanceof ToolError || err instanceof MediaError) {
+          const failure: EditFailure = { from: ref ?? "canvas", error: err.message, notes: run.notes };
+          results.push(failure);
+          failures.push(failure);
+        } else {
+          throw err;
+        }
       }
     }
     if (!images.length) {
-      const first = results[0] as { error?: string };
-      throw new ToolError(refs.length === 1 ? (first.error ?? "The edit failed.") : `Every edit failed: ${JSON.stringify(results)}`);
+      throw new ToolError(editFailureText(failures));
     }
     return {
       text: images.length < results.length ? `Showing ${images.length} of ${results.length}.` : undefined,
