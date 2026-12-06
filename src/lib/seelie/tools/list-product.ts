@@ -9,62 +9,56 @@ import { adjustStock } from "@/lib/inventory";
 import { linkParibelleCatalogue } from "@/lib/paribelle";
 
 import { AMAZON_BRAND } from "./amazon-brand";
+import { schemaUrl } from "./amazon-definition";
 import { noAmazonListingText } from "./amazon-errors";
+import { entries, FamilyError, planFamily, sizeCodesFrom, skuOf, type Attrs, type ColourIn, type Listing, type PlannedListing, type SizeCode } from "./amazon-family";
 import { amazonAccount, amazonAdapter, amazonSkuOf } from "./catalogue";
+import { fetchPublic } from "./images";
 import { createStoreProducts, enabled as storeEnabled, rehost } from "./store";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, plural, StringEnum } from "./util";
 
 /**
- * A new garment, start to end, in one approved step: its SKUs and stock in the OMS,
- * the product on paribelle.in, and the Amazon listing (a size family cloned from one of
- * our own listings, so Amazon's product type and fixed facts come from a listing that
- * already went through). Amazon's checks run first (VALIDATION_PREVIEW): if Amazon would
- * refuse it, nothing is made anywhere and its reasons come back.
+ * A new garment, start to end, in one step: its SKUs and stock in the OMS, the product on
+ * paribelle.in, and the Amazon family (one child per colour and size under a parent, built
+ * from one of our own listings so Amazon's product type and fixed facts come from a listing
+ * that already went through; see amazon-family.ts). Amazon's checks run first
+ * (VALIDATION_PREVIEW): if Amazon would refuse it, nothing is made anywhere and its reasons
+ * come back.
  */
 
-type Entry = Record<string, unknown>;
-type Attrs = Record<string, Entry[]>;
-
-/** What a template listing says about its own piece, never copied to a new one. */
-const OWN = new Set([
-  "externally_assigned_product_identifier",
-  "merchant_suggested_asin",
-  "child_parent_sku_relationship",
-  "parentage_level",
-  "item_name",
-  "color",
-  "size",
-  "purchasable_offer",
-  "list_price",
-  "fulfillment_availability",
-  "main_product_image_locator",
-  "swatch_product_image_locator",
-  "bullet_point",
-  "product_description",
-  "fabric_type",
-]);
+type Issue = { severity?: string; message?: string; attributeNames?: string[] };
+type AmazonAccount = Awaited<ReturnType<typeof amazonAccount>>;
 
 const Size = Type.Object({
-  size: Type.String({ description: "S, M, L, XL, XXL, Free Size…" }),
+  size: Type.String({ description: "M, L, XL, 2XL, Free Size…" }),
   stock: Type.Integer({ minimum: 0 }),
-  sku: Type.Optional(Type.String({ description: "Default: the code, a hyphen and the size (PB-1042-M)." })),
+  sku: Type.Optional(Type.String({ description: "Default: the code, the colour when there are several, and the size (PB-1042-M, PB-1042-DUSTY-PINK-M). Give the store's SKUs when the product is already on paribelle.in." })),
+});
+
+const Colour = Type.Object({
+  colour: Type.String(),
+  photos: Type.Array(Type.String(), { minItems: 1, maxItems: 9, description: "This colour's photos, cover first: chat:N, asset:N or https URLs." }),
+  amazonMainPhoto: Type.Optional(Type.String({ description: "This colour's Amazon main photo on pure white (photo_edit makes one); default its cover." })),
+  sizes: Type.Array(Size, { minItems: 1, maxItems: 12 }),
 });
 
 const params = Type.Object({
   name: Type.String({ description: "What shoppers see, e.g. 'Rani Pink Chikankari Anarkali Kurti'. No brand, no SEO filler." }),
   code: Type.String({ description: "The design's code, its parent SKU (e.g. PB-1042)." }),
-  colour: Type.String(),
+  colours: Type.Array(Colour, { minItems: 1, maxItems: 10, description: "One entry per colour, each with its photos and sizes." }),
   fabric: Type.Optional(Type.String()),
   description: Type.String({ description: "A few plain sentences: fabric, work, fit, occasion. Only facts the owner gave or the photos show." }),
   bullets: Type.Optional(Type.Array(Type.String(), { maxItems: 5, description: "Amazon's key points, short and factual." })),
-  sizes: Type.Array(Size, { minItems: 1, maxItems: 12 }),
   price: Type.Number({ minimum: 1, description: "Selling price in rupees, GST included." }),
   mrp: Type.Optional(Type.Number({ minimum: 1 })),
-  photos: Type.Array(Type.String(), { minItems: 1, maxItems: 9, description: "Cover first: chat:N, asset:N or https URLs." }),
-  amazonMainPhoto: Type.Optional(Type.String({ description: "Amazon's main photo on a pure white background (photo_edit makes one); default the cover." })),
-  where: Type.Optional(StringEnum(["both", "paribelle", "amazon"], { description: "Default both." })),
-  like: Type.Optional(Type.String({ description: "An Amazon seller SKU of ours for a similar garment, copied for Amazon's product type and fixed facts. Needed for Amazon." })),
+  where: Type.Optional(StringEnum(["both", "paribelle", "amazon"], { description: "Default both. amazon when the product is already on paribelle.in." })),
+  like: Type.Optional(Type.String({ description: "An Amazon seller SKU of ours for a similar garment (amazon_listings): its product type and fixed facts (care, weight, country, exemption, manufacturer) are copied. Needed for Amazon." })),
+  amazonFacts: Type.Optional(
+    Type.Record(Type.String(), Type.String(), {
+      description: "Amazon facts that differ from `like`'s, by Amazon attribute name, e.g. { pattern: 'Floral Print', neck: 'Round Neck' }, or a value Amazon's check asked for.",
+    }),
+  ),
   categoryNames: Type.Optional(Type.Array(Type.String(), { description: "paribelle.in categories (default Kurtis)." })),
   storeStatus: Type.Optional(StringEnum(["active", "draft"], { description: "paribelle.in: live (default) or a draft." })),
   hsnCode: Type.Optional(Type.String()),
@@ -73,54 +67,37 @@ const params = Type.Object({
 type Params = {
   name: string;
   code: string;
-  colour: string;
+  colours: ColourIn[];
   fabric?: string;
   description: string;
   bullets?: string[];
-  sizes: { size: string; stock: number; sku?: string }[];
   price: number;
   mrp?: number;
-  photos: string[];
-  amazonMainPhoto?: string;
   where?: "both" | "paribelle" | "amazon";
   like?: string;
+  amazonFacts?: Record<string, string>;
   categoryNames?: string[];
   storeStatus?: "active" | "draft";
   hsnCode?: string;
 };
 
-function skuOf(a: Params, size: { size: string; sku?: string }) {
-  return (size.sku?.trim() || `${a.code.trim()}-${size.size.trim().toUpperCase().replace(/\s+/g, "")}`);
+/** Every piece: its colour, size, stock and SKU. */
+function piecesOf(a: Params) {
+  const several = a.colours.length > 1;
+  return a.colours.flatMap((c) => c.sizes.map((s) => ({ colour: c.colour.trim(), size: s.size.trim(), stock: s.stock, sku: skuOf(a.code, c.colour, s, several) })));
 }
 
 /* -------------------------------------------------------------------------- */
 /* Amazon                                                                     */
 /* -------------------------------------------------------------------------- */
 
-type Listing = { sku: string; productType: string; attributes: Attrs };
-type Issue = { severity?: string; message?: string; attributeNames?: string[] };
-
-function entries(value: unknown): Entry[] {
-  return (Array.isArray(value) ? value : []).filter((e): e is Entry => !!e && typeof e === "object");
-}
-
-/** The template's own shape for a text attribute (its marketplace, language), with a new value. */
-function like(template: Attrs, key: string, value: string | number, marketplaceId: string): Entry[] {
-  const first = template[key]?.[0];
-  if (!first) return [{ value, marketplace_id: marketplaceId, ...(typeof value === "string" ? { language_tag: "en_IN" } : {}) }];
-  const out = structuredClone(first);
-  if ("value" in out || !("size" in out)) out.value = value;
-  else out.size = value;
-  return [out];
-}
-
-async function readListing(account: Awaited<ReturnType<typeof amazonAccount>>, sku: string): Promise<Listing | null> {
+async function readListing(account: AmazonAccount, sku: string): Promise<Listing | null> {
   const adapter = amazonAdapter(account);
   if (!adapter.sellerId) throw new ToolError("The Amazon account has no seller id saved, so listings can't be written.");
   try {
     const res = (await adapter.call("GET", `/listings/2021-08-01/items/${adapter.sellerId}/${encodeURIComponent(sku)}`, {
       query: { marketplaceIds: adapter.marketplace, includedData: "summaries,attributes" },
-    })) as { sku?: string; summaries?: { productType?: string }[]; attributes?: Record<string, unknown> };
+    })) as { summaries?: { productType?: string }[]; attributes?: Record<string, unknown> };
     const productType = res.summaries?.[0]?.productType;
     if (!productType) return null;
     const attributes: Attrs = {};
@@ -131,113 +108,62 @@ async function readListing(account: Awaited<ReturnType<typeof amazonAccount>>, s
   }
 }
 
-function fixedFacts(template: Attrs): Attrs {
-  const out: Attrs = {};
-  for (const [k, v] of Object.entries(template)) {
-    if (OWN.has(k) || k.startsWith("other_product_image_locator")) continue;
-    out[k] = structuredClone(v);
+/** Amazon's allowed sizes for a product type, from its rules file; null if they can't be read (Amazon's check still judges). */
+async function amazonSizes(account: AmazonAccount, productType: string, ctx: ToolContext): Promise<SizeCode[] | null> {
+  const adapter = amazonAdapter(account);
+  try {
+    const definition = await adapter.call("GET", `/definitions/2020-09-01/productTypes/${encodeURIComponent(productType)}`, {
+      query: { marketplaceIds: adapter.marketplace, requirements: "LISTING", locale: "en_IN" },
+    });
+    const url = schemaUrl(definition);
+    if (!url) return null;
+    ctx.progress("Reading Amazon's sizes for this product type…");
+    const file = await fetchPublic(url, ctx.signal, { maxBytes: 40 * 1024 * 1024, timeoutMs: 60_000, accept: "application/json" });
+    return sizeCodesFrom(JSON.parse(file.bytes.toString("utf8")));
+  } catch {
+    return null;
   }
-  return out;
 }
 
-function pictures(urls: string[], marketplaceId: string): Attrs {
-  const out: Attrs = {};
-  urls.slice(0, 9).forEach((url, i) => {
-    const key = i === 0 ? "main_product_image_locator" : `other_product_image_locator_${i}`;
-    out[key] = [{ media_location: url, marketplace_id: marketplaceId }];
-  });
-  return out;
-}
-
-function offer(template: Attrs, price: number, mrp: number | undefined, marketplaceId: string): Entry[] {
-  const first = template.purchasable_offer?.[0];
-  const out: Entry = first ? structuredClone(first) : { currency: "INR", marketplace_id: marketplaceId, audience: "ALL" };
-  out.our_price = [{ schedule: [{ value_with_tax: price }] }];
-  if (mrp) out.maximum_retail_price = [{ schedule: [{ value_with_tax: mrp }] }];
-  delete out.start_at;
-  delete out.end_at;
-  delete out.discounted_price;
-  return [out];
-}
-
-function stockLine(template: Attrs, quantity: number): Entry[] {
-  const first = template.fulfillment_availability?.[0];
-  // Amazon-fulfilled (FBA) stock is Amazon's count: it can't be set here.
-  if (first && first.fulfillment_channel_code && first.fulfillment_channel_code !== "DEFAULT") return [structuredClone(first)];
-  return [{ fulfillment_channel_code: "DEFAULT", quantity }];
-}
-
-type AmazonPlan = { sku: string; body: { productType: string; requirements: "LISTING"; attributes: Attrs } }[];
-
-async function planAmazon(a: Params, images: string[], account: Awaited<ReturnType<typeof amazonAccount>>): Promise<AmazonPlan> {
+async function planAmazon(a: Params, photoUrls: string[][], account: AmazonAccount, ctx: ToolContext): Promise<PlannedListing[]> {
   if (!a.like?.trim()) throw new ToolError("For Amazon, give `like`: the seller SKU of one of our Amazon listings for a similar garment (amazon_listings finds one).");
   const likeSku = await amazonSkuOf(account.id, a.like.trim());
   const template = await readListing(account, likeSku);
   if (!template) throw new ToolError(noAmazonListingText(likeSku, a.like.trim()));
-  const marketplaceId = amazonAdapter(account).marketplace;
   const parentSku = entries(template.attributes.child_parent_sku_relationship)[0]?.parent_sku;
-  const parent = typeof parentSku === "string" ? await readListing(account, parentSku) : null;
-  const facts = fixedFacts(template.attributes);
-  const text: Attrs = {
-    item_name: like(template.attributes, "item_name", `${AMAZON_BRAND} ${a.name.trim()}`, marketplaceId),
-    color: like(template.attributes, "color", a.colour.trim(), marketplaceId),
-    product_description: like(template.attributes, "product_description", a.description.trim(), marketplaceId),
-    ...(a.fabric ? { fabric_type: like(template.attributes, "fabric_type", a.fabric.trim(), marketplaceId) } : {}),
-    ...(a.bullets?.length
-      ? { bullet_point: a.bullets.map((b) => ({ ...(template.attributes.bullet_point?.[0] ?? { language_tag: "en_IN", marketplace_id: marketplaceId }), value: b.trim() })) }
-      : {}),
-  };
-  const plan: AmazonPlan = [];
-  const family = a.sizes.length > 1;
-  if (family) {
-    const theme = parent?.attributes.variation_theme ?? template.attributes.variation_theme;
-    plan.push({
-      sku: a.code.trim(),
-      body: {
-        productType: parent?.productType ?? template.productType,
-        requirements: "LISTING",
-        attributes: {
-          ...(parent ? fixedFacts(parent.attributes) : facts),
-          ...text,
-          ...pictures(images, marketplaceId),
-          parentage_level: [{ value: "parent", marketplace_id: marketplaceId }],
-          ...(theme ? { variation_theme: structuredClone(theme) } : {}),
-        },
-      },
+  let parent: Listing | null = null;
+  if (typeof parentSku === "string") {
+    parent = await readListing(account, parentSku);
+  }
+  let sizeCodes: SizeCode[] | null = null;
+  if (template.attributes.apparel_size) {
+    sizeCodes = await amazonSizes(account, template.productType, ctx);
+  }
+  try {
+    return planFamily({
+      code: a.code,
+      name: a.name,
+      description: a.description,
+      fabric: a.fabric,
+      bullets: a.bullets,
+      price: a.price,
+      mrp: a.mrp,
+      colours: a.colours,
+      photoUrls,
+      facts: a.amazonFacts,
+      template,
+      parent,
+      sizeCodes,
+      brand: AMAZON_BRAND,
+      marketplaceId: amazonAdapter(account).marketplace,
     });
+  } catch (err) {
+    if (err instanceof FamilyError) throw new ToolError(err.message);
+    throw err;
   }
-  for (const size of a.sizes) {
-    plan.push({
-      sku: skuOf(a, size),
-      body: {
-        productType: template.productType,
-        requirements: "LISTING",
-        attributes: {
-          ...facts,
-          ...text,
-          size: like(template.attributes, "size", size.size.trim(), marketplaceId),
-          ...pictures(images, marketplaceId),
-          purchasable_offer: offer(template.attributes, a.price, a.mrp, marketplaceId),
-          fulfillment_availability: stockLine(template.attributes, size.stock),
-          ...(family
-            ? {
-                parentage_level: [{ value: "child", marketplace_id: marketplaceId }],
-                child_parent_sku_relationship: [{ child_relationship_type: "variation", parent_sku: a.code.trim(), marketplace_id: marketplaceId }],
-              }
-            : {}),
-        },
-      },
-    });
-  }
-  // Our brand, never Generic.
-  for (const p of plan) {
-    p.body.attributes.brand = [{ value: AMAZON_BRAND, marketplace_id: marketplaceId }];
-    if (p.body.attributes.manufacturer) p.body.attributes.manufacturer = like(p.body.attributes, "manufacturer", AMAZON_BRAND, marketplaceId);
-  }
-  return plan;
 }
 
-async function putAmazon(account: Awaited<ReturnType<typeof amazonAccount>>, plan: AmazonPlan, preview: boolean) {
+async function putAmazon(account: AmazonAccount, plan: PlannedListing[], preview: boolean) {
   const adapter = amazonAdapter(account);
   const out: { sku: string; status?: string; errors: string[] }[] = [];
   for (const { sku, body } of plan) {
@@ -260,21 +186,21 @@ async function putAmazon(account: Awaited<ReturnType<typeof amazonAccount>>, pla
 /* The OMS                                                                    */
 /* -------------------------------------------------------------------------- */
 
-async function omsProducts(a: Params, cover: string | null) {
-  const skus = a.sizes.map((s) => skuOf(a, s));
+async function omsProducts(a: Params, coverOf: Map<string, string | null>) {
+  const pieces = piecesOf(a);
+  const skus = pieces.map((p) => p.sku);
   const known = new Set((await db.select({ sku: products.sku }).from(products).where(inArray(products.sku, skus))).map((r) => r.sku));
   const made: string[] = [];
-  for (const size of a.sizes) {
-    const sku = skuOf(a, size);
-    if (known.has(sku)) continue;
+  for (const piece of pieces) {
+    if (known.has(piece.sku)) continue;
     const [row] = await db
       .insert(products)
-      .values({ sku, name: `${a.name.trim()} - ${a.colour.trim()} - ${size.size.trim()}`, imageUrl: cover, hsnCode: a.hsnCode?.trim() || null })
+      .values({ sku: piece.sku, name: `${a.name.trim()} - ${piece.colour} - ${piece.size}`, imageUrl: coverOf.get(piece.colour) ?? null, hsnCode: a.hsnCode?.trim() || null })
       .onConflictDoNothing()
       .returning({ id: products.id });
     if (!row) continue;
-    if (size.stock > 0) await adjustStock({ productId: row.id, delta: size.stock, reason: "manual", note: "New product (Seelie list_product)" });
-    made.push(sku);
+    if (piece.stock > 0) await adjustStock({ productId: row.id, delta: piece.stock, reason: "manual", note: "New product (Seelie list_product)" });
+    made.push(piece.sku);
   }
   return { made, already: [...known] };
 }
@@ -288,44 +214,56 @@ async function linkAmazon(accountId: number, skus: string[]) {
 
 /* -------------------------------------------------------------------------- */
 
+function summaryOf(a: Params) {
+  let where = "paribelle.in and Amazon";
+  if (a.where === "paribelle") where = "paribelle.in";
+  if (a.where === "amazon") where = "Amazon";
+  const colours = a.colours.map((c) => `${c.colour} (${c.sizes.map((s) => `${s.size}×${s.stock}`).join(", ")})`).join("; ");
+  const mrp = a.mrp ? ` (MRP ₹${a.mrp})` : "";
+  return `Put ${a.name} on ${where} at ₹${a.price}${mrp}: ${colours}`;
+}
+
 export const listProduct = defineTool({
   name: "list_product",
   label: "New product everywhere",
   description: [
-    "A new garment in one step: its size SKUs and stock in the OMS, the product on paribelle.in (live unless storeStatus is draft), and the Amazon",
-    "listing (one child per size under a parent SKU = code when there are several sizes), copied from one of our Amazon listings for a similar",
-    "garment (`like`) for the product type and fixed facts. Amazon checks every listing first; if it would refuse any, nothing is made anywhere",
-    "and its reasons come back to fix. Photos: chat:N, asset:N or URLs, cover first; Amazon's main photo should be on pure white",
-    "(make it with photo_edit first and pass it as amazonMainPhoto). The OMS keeps stock; a size SKU that already exists is left as it is.",
+    "A new garment in one step, in one or several colours and sizes: its SKUs and stock in the OMS, the product on paribelle.in (live unless",
+    "storeStatus is draft), and the Amazon family (one child per colour and size under a parent SKU = code), copied from one of our Amazon",
+    "listings for a similar garment (`like`) for the product type and fixed facts: care, weight, dimensions, country, manufacturer, packer,",
+    "HSN and the barcode (GTIN) exemption all come from it, so never ask the owner for them. Amazon checks every listing first; if it would",
+    "refuse any, nothing is made anywhere and its reasons come back: fix them (another `like`, or amazonFacts) and call again.",
+    "Photos: chat:N, asset:N or URLs, cover first; Amazon's main photo should be on pure white (photo_edit, then amazonMainPhoto).",
+    "The OMS keeps stock; a SKU that already exists is left as it is. Already on paribelle.in: where amazon, with the store's SKUs.",
   ].join(" "),
   parameters: params,
   kind: "market",
   ownerOnly: true,
-  summary: (a) => {
-    const where = a.where === "paribelle" ? "paribelle.in" : a.where === "amazon" ? "Amazon" : "paribelle.in and Amazon";
-    return `Put ${a.name} (${a.colour}) on ${where} at ₹${a.price}${a.mrp ? ` (MRP ₹${a.mrp})` : ""}, sizes ${a.sizes.map((s) => `${s.size}×${s.stock}`).join(", ")}`;
-  },
+  summary: (a) => summaryOf(a as Params),
   async execute(raw, ctx) {
     const a = raw as Params;
     const where = a.where ?? "both";
     const toStore = where !== "amazon";
     const toAmazon = where !== "paribelle";
-    const skus = a.sizes.map((s) => skuOf(a, s));
-    if (new Set(skus).size !== skus.length) throw new ToolError("Two sizes share a SKU; give each size its own.");
+    const pieces = piecesOf(a);
+    const skus = pieces.map((p) => p.sku);
+    if (new Set(skus).size !== skus.length) throw new ToolError("Two pieces share a SKU; give each colour and size its own.");
+    const colourNames = a.colours.map((c) => c.colour.trim().toLowerCase());
+    if (new Set(colourNames).size !== colourNames.length) throw new ToolError("A colour is listed twice; give each colour once, with all its sizes.");
     if (!storeEnabled()) throw new ToolError("paribelle.in's store API isn't set up here, and it hosts the photos both channels use.");
 
     ctx.progress("Putting the photos on paribelle.in's image host…");
-    const refs = [...new Set([...(a.amazonMainPhoto ? [a.amazonMainPhoto] : []), ...a.photos])];
+    const refs = a.colours.flatMap((c) => [...(c.amazonMainPhoto ? [c.amazonMainPhoto] : []), ...c.photos]);
     const hosted = await rehost(refs, ctx);
-    const photos = a.photos.map((p) => hosted.get(p)!).filter(Boolean);
-    const amazonPhotos = [...new Set([...(a.amazonMainPhoto ? [hosted.get(a.amazonMainPhoto)!] : []), ...photos])].filter(Boolean);
+    const hostedOf = (list: string[]) => list.map((p) => hosted.get(p)).filter((u): u is string => !!u);
+    const amazonPhotos = a.colours.map((c) => [...new Set(hostedOf([...(c.amazonMainPhoto ? [c.amazonMainPhoto] : []), ...c.photos]))]);
+    const coverOf = new Map(a.colours.map((c) => [c.colour.trim(), hostedOf(c.photos)[0] ?? null]));
 
-    let amazon: Awaited<ReturnType<typeof amazonAccount>> | null = null;
-    let plan: AmazonPlan = [];
+    let amazon: AmazonAccount | null = null;
+    let plan: PlannedListing[] = [];
     if (toAmazon) {
       amazon = await amazonAccount();
       ctx.progress("Asking Amazon to check the listing…");
-      plan = await planAmazon(a, amazonPhotos, amazon);
+      plan = await planAmazon(a, amazonPhotos, amazon, ctx);
       const checked = await putAmazon(amazon, plan, true);
       const refused = checked.filter((c) => c.errors.length);
       if (refused.length) {
@@ -333,14 +271,14 @@ export const listProduct = defineTool({
           data: {
             made: "nothing (Amazon would refuse it, so nothing was made anywhere)",
             amazonRefused: refused,
-            next: "Fix what Amazon names (a different `like` listing, a value it wants) and call list_product again, or use where: paribelle for the store alone.",
+            next: "Fix what Amazon names (amazonFacts for a value it wants, or a different `like`) and call list_product again, or use where: paribelle for the store alone.",
           },
         };
       }
     }
 
     ctx.progress("Adding the SKUs to the OMS…");
-    const oms = await omsProducts(a, photos[0] ?? null);
+    const oms = await omsProducts(a, coverOf);
 
     let store: unknown = null;
     if (toStore) {
@@ -352,11 +290,21 @@ export const listProduct = defineTool({
             description: a.description,
             code: a.code.trim(),
             status: a.storeStatus ?? "active",
-            images: a.photos,
+            images: [...new Set(a.colours.flatMap((c) => c.photos))],
             categoryNames: a.categoryNames,
             hsnCode: a.hsnCode,
             attributes: a.fabric ? { Fabric: a.fabric } : undefined,
-            variants: a.sizes.map((s) => ({ sku: skuOf(a, s), colour: a.colour, size: s.size.trim(), price: a.price, mrp: a.mrp, stock: s.stock })),
+            variants: a.colours.flatMap((c) =>
+              c.sizes.map((s) => ({
+                sku: skuOf(a.code, c.colour, s, a.colours.length > 1),
+                colour: c.colour.trim(),
+                size: s.size.trim(),
+                price: a.price,
+                mrp: a.mrp,
+                stock: s.stock,
+                images: c.photos,
+              })),
+            ),
           },
         ],
         ctx as ToolContext,
