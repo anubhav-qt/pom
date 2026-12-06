@@ -56,7 +56,7 @@ const params = Type.Object({
   like: Type.Optional(Type.String({ description: "An Amazon seller SKU of ours for a similar garment (amazon_listings): its product type and fixed facts (care, weight, country, exemption, manufacturer) are copied. Needed for Amazon." })),
   amazonFacts: Type.Optional(
     Type.Record(Type.String(), Type.String(), {
-      description: "Amazon facts that differ from `like`'s, by Amazon attribute name, e.g. { pattern: 'Floral Print', neck: 'Round Neck' }, or a value Amazon's check asked for.",
+      description: "Amazon facts that differ from `like`'s, by Amazon attribute name, e.g. { pattern: 'Floral Print', neck: 'Round Neck' }, or a value Amazon's check asked for (a yes/no as 'true' or 'false', e.g. batteries_required: 'false').",
     }),
   ),
   categoryNames: Type.Optional(Type.Array(Type.String(), { description: "paribelle.in categories (default Kurtis)." })),

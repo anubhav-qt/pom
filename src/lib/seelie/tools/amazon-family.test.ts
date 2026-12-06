@@ -130,6 +130,29 @@ test("the offer is our price and MRP, without the template's price limits", () =
   assert.deepEqual(noMrp.maximum_retail_price, [{ schedule: [{ value_with_tax: 1599 }] }], "never the template's lower MRP");
 });
 
+test("the parent has the template's fixed facts too, with the old parent's own on top", () => {
+  const attrs = templateAttrs();
+  attrs.batteries_required = [{ value: false, marketplace_id: MP }];
+  const oldParent: Listing = {
+    sku: "AR-KUHU-HS96",
+    productType: "SALWAR_SUIT_SET",
+    attributes: { care_instructions: [{ language_tag: "en_IN", value: "Dry Clean", marketplace_id: MP }] },
+  };
+  const [parent] = planFamily(input({ template: { sku: "6N-2RXO-WGWQ", productType: "SALWAR_SUIT_SET", attributes: attrs }, parent: oldParent }));
+  assert.equal(parent.sku, "PB-FLORAL");
+  assert.equal(parent.body.attributes.batteries_required[0].value, false, "Amazon asks a parent this too");
+  assert.equal(parent.body.attributes.item_weight[0].value, 0.3);
+  assert.equal(parent.body.attributes.care_instructions[0].value, "Dry Clean");
+});
+
+test("yes and no facts go to Amazon as true and false", () => {
+  const [parent, child] = planFamily(input({ facts: { batteries_required: " False ", is_fragile: "true" } }));
+  for (const listing of [parent, child]) {
+    assert.deepEqual(listing.body.attributes.batteries_required, [{ value: false, marketplace_id: MP }]);
+    assert.deepEqual(listing.body.attributes.is_fragile, [{ value: true, marketplace_id: MP }]);
+  }
+});
+
 test("owner facts replace the template's", () => {
   const [, child] = planFamily(input({ facts: { pattern: "Floral Print", care_instructions: "Machine Wash" } }));
   assert.equal(child.body.attributes.pattern[0].value, "Floral Print");
