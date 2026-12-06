@@ -135,14 +135,14 @@ export const storeSettings = defineTool({
     "shop (store name, logo, exchange window days, exchange courier charge, product thumbnail layout),",
     "footer (about line, contact email/phone/address, social links, copyright),",
     "business (the seller details printed on every invoice: legal name, GSTIN, PAN, address, pincode),",
-    "and policies (returns and cancellation; null goes back to the shop default).",
+    "and policies (returns and cancellation; clearing one goes back to the shop default).",
     "With no groups it reads everything. Give only the fields to change.",
   ].join(" "),
   parameters: Type.Object({
     shop: Type.Optional(
       Type.Object({
         name: Type.Optional(Type.String()),
-        logo: Type.Optional(Type.String({ description: "A URL, chat:N or asset:N (moved onto the store's image host); empty removes it." })),
+        logo: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "A URL, chat:N or asset:N (moved onto the store's image host). To remove it, put logo in clear." })),
         exchangeWindowDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 60 })),
         exchangeCourierCharge: Type.Optional(Type.Number({ minimum: 0, description: "Rupees; 0 means free." })),
         thumbnailLayout: Type.Optional(StringEnum(["vertical", "horizontal"])),
@@ -176,8 +176,8 @@ export const storeSettings = defineTool({
     ),
     policies: Type.Optional(
       Type.Object({
-        returns: Type.Optional(Type.Union([ReturnPolicySchema, Type.Null()], { description: "null: use the shop default." })),
-        cancellation: Type.Optional(Type.Union([CancellationPolicySchema, Type.Null()], { description: "null: use the shop default." })),
+        returns: Type.Optional(Type.Union([ReturnPolicySchema, Type.Null()], { description: "Cleared: the shop default." })),
+        cancellation: Type.Optional(Type.Union([CancellationPolicySchema, Type.Null()], { description: "Cleared: the shop default." })),
       }),
     ),
   }),
@@ -215,6 +215,7 @@ export const storeSettings = defineTool({
       for (const [field, spec] of Object.entries(SHOP_KEYS) as [keyof typeof SHOP_KEYS, (typeof SHOP_KEYS)[keyof typeof SHOP_KEYS]][]) {
         let value: unknown = a.shop[field];
         if (value === undefined) continue;
+        if (field === "logo" && value === null) value = "";
         if (field === "logo" && typeof value === "string" && value.trim()) value = await hosted(value.trim(), ctx);
         if (field === "name") value = String(value).trim();
         ctx.progress(`Saving ${field}…`);
@@ -561,7 +562,7 @@ const CategoryFields = {
   name: Type.Optional(Type.String()),
   slug: Type.Optional(Type.String()),
   description: Type.Optional(Type.String()),
-  parent: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "The parent category's name, slug or id; null makes it top level." })),
+  parent: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "The parent category's name, slug or id. Cleared, the category is top level." })),
   image: Type.Optional(Type.String({ description: "The category's tile photo: a URL, chat:N or asset:N." })),
   featuredProduct: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "A product id or slug the category features." })),
   featuredImage: Type.Optional(Type.String({ description: "The category page's banner photo: a URL, chat:N or asset:N." })),

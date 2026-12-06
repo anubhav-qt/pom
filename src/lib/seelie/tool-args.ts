@@ -4,6 +4,10 @@
  * owner's earlier shoot) or trips a check. So for those models every optional field also takes
  * null ("not given"), and before a call is checked, null, empty text and empty lists in
  * optional fields are dropped, as if the model had left them out.
+ *
+ * So a blank never empties a field, for any model: a filled-in null once wiped an MRP. A field
+ * that can be emptied (one whose own schema takes null) is emptied by naming it in a `clear`
+ * list beside it, which the model sees and the tool never does: the tool gets null there.
  */
 
 import { validateToolArguments, type JsonObject, type TSchema } from "@paribelle/pi-ai";
@@ -62,21 +66,10 @@ export function withNullableOptionals<S>(schema: S): S {
   return out as S;
 }
 
-/** A field whose own description gives empty text or an empty list a meaning ("empty removes it"). */
-function emptyMeansSomething(schema: Schema): boolean {
-  if (typeof schema.description !== "string") {
-    return false;
-  }
-  return /\bempty\b|\[\]/i.test(schema.description);
-}
-
-/** Whether a model left this optional field blank: null where null means nothing, empty text, an empty list. */
-function isBlank(value: unknown, schema: Schema): boolean {
+/** Whether a model left this optional field blank: null, empty text or an empty list. */
+function isBlank(value: unknown): boolean {
   if (value === null) {
-    return !allowsNull(schema);
-  }
-  if (emptyMeansSomething(schema)) {
-    return false;
+    return true;
   }
   if (typeof value === "string") {
     return value.trim() === "";
@@ -87,9 +80,66 @@ function isBlank(value: unknown, schema: Schema): boolean {
   return false;
 }
 
+const CLEAR = "clear";
+
+/** The optional fields of an object schema that can be emptied: those that take null. */
+function clearableFields(schema: Schema): string[] {
+  if (!isSchema(schema.properties) || CLEAR in schema.properties) {
+    return [];
+  }
+  const required = requiredOf(schema);
+  const out: string[] = [];
+  for (const [key, property] of Object.entries(schema.properties)) {
+    if (!required.has(key) && isSchema(property) && allowsNull(property)) {
+      out.push(key);
+    }
+  }
+  return out;
+}
+
+/** The schema the model sees: a `clear` list beside the fields that can be emptied, at every depth. */
+export function withClearLists<S>(schema: S): S {
+  if (!isSchema(schema)) {
+    return schema;
+  }
+  const out: Schema = { ...schema };
+  if (isSchema(schema.items)) {
+    out.items = withClearLists(schema.items);
+  }
+  if (Array.isArray(schema.anyOf)) {
+    out.anyOf = schema.anyOf.map((variant) => withClearLists(variant));
+  }
+  if (isSchema(schema.properties)) {
+    const properties: Schema = {};
+    for (const [key, property] of Object.entries(schema.properties)) {
+      properties[key] = withClearLists(property);
+    }
+    const clearable = clearableFields(schema);
+    if (clearable.length > 0) {
+      properties[CLEAR] = {
+        type: "array",
+        items: { type: "string", enum: clearable },
+        description: "Fields to empty. A field left out, null or blank keeps what it has.",
+      };
+    }
+    out.properties = properties;
+  }
+  return out as S;
+}
+
+/** The fields a `clear` list names that can be emptied and weren't also given a value. */
+function fieldsToClear(value: Schema, clearable: string[]): string[] {
+  const named = value[CLEAR];
+  if (!Array.isArray(named)) {
+    return [];
+  }
+  return clearable.filter((key) => named.includes(key) && (value[key] === undefined || isBlank(value[key])));
+}
+
 /**
- * The arguments with blank optional fields dropped, at every depth, read against the tool's own
- * schema (not the nullable one the model saw). Required fields are left as sent.
+ * The arguments as the tool takes them, at every depth, read against the tool's own schema (not
+ * the one the model saw): blank optional fields dropped, and the fields a `clear` list names
+ * set to null. Required fields are left as sent.
  */
 export function withoutBlankOptionals(value: unknown, schema: unknown): unknown {
   if (!isSchema(schema)) {
@@ -105,17 +155,24 @@ export function withoutBlankOptionals(value: unknown, schema: unknown): unknown 
     return value;
   }
   const required = requiredOf(schema);
+  const clearable = clearableFields(schema);
   const out: Schema = {};
   for (const [key, field] of Object.entries(value)) {
+    if (key === CLEAR && clearable.length > 0) {
+      continue;
+    }
     const fieldSchema = schema.properties[key];
     if (!isSchema(fieldSchema)) {
       out[key] = field;
       continue;
     }
-    if (!required.has(key) && isBlank(field, fieldSchema)) {
+    if (!required.has(key) && isBlank(field)) {
       continue;
     }
     out[key] = withoutBlankOptionals(field, fieldSchema);
+  }
+  for (const key of fieldsToClear(value, clearable)) {
+    out[key] = null;
   }
   return out;
 }

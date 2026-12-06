@@ -198,7 +198,7 @@ export const storeProducts = defineTool({
 
 const PriceFields = {
   price: Type.Optional(Type.Number({ minimum: 1, description: "Selling price, ₹, GST included." })),
-  mrp: Type.Optional(Type.Union([Type.Number({ minimum: 1 }), Type.Null()], { description: "MRP shown struck through (compareAtPrice); null removes it." })),
+  mrp: Type.Optional(Type.Union([Type.Number({ minimum: 1 }), Type.Null()], { description: "MRP shown struck through (compareAtPrice). To take it off, put mrp in clear." })),
   discountPercent: Type.Optional(Type.Number({ minimum: 0, maximum: 95, description: "Price = MRP × (1 − d/100), rounded to the rupee. Uses the new MRP if given, else the current one." })),
   stock: Type.Optional(Type.Integer({ minimum: 0 })),
 };
@@ -802,7 +802,7 @@ const HeroChange = Type.Object({
   image: Type.Optional(Type.String({ description: "A new photo: a URL, chat:N or asset:N (uploaded to the store first). Portrait, 4:5." })),
   product: Type.Optional(
     Type.Union([Type.String(), Type.Null()], {
-      description: "Product id or slug the photo opens when tapped (it must be live); null removes the link. A new image without one is left unlinked.",
+      description: "Product id or slug the photo opens when tapped (it must be live). To remove the link, put product in clear. A new image without one is left unlinked.",
     }),
   ),
   reset: Type.Optional(Type.Boolean({ description: "Back to the photo this one replaced, and its link (only within 30 days of the change)." })),

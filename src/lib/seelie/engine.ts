@@ -32,7 +32,7 @@ import { hydrateVideos } from "./media/watch";
 import { nameChat, provisionalTitle } from "./naming";
 import { PROCESS_TAG, processAlive } from "./proc";
 import { buildSystemPrompt } from "./prompt";
-import { prepareToolArgs, withNullableOptionals, withoutBlankOptionals } from "./tool-args";
+import { prepareToolArgs, withClearLists, withNullableOptionals, withoutBlankOptionals } from "./tool-args";
 import { toolsFor } from "./tools";
 import { planSection } from "./tools/plan";
 import { kindOf, ToolError, type SeelieTool, type ToolContext } from "./tools/types";
@@ -414,9 +414,9 @@ function agentTool(run: LiveRun, tool: SeelieTool, model: Model<Api>, scope?: Sc
   // A reply's changes run one at a time, in the order asked; its lookups run alongside them.
   const sequential = tool.kind !== "read";
   const schema = withAsk(tool);
-  let parameters = schema;
+  let parameters = withClearLists(schema);
   if (fillsEveryField(model)) {
-    parameters = withNullableOptionals(schema);
+    parameters = withNullableOptionals(parameters);
   }
   return {
     name: tool.name,
