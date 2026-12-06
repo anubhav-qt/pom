@@ -245,7 +245,7 @@ export const productUpdate = defineTool({
       Type.Object({
         product: ProductRef,
         name: Type.Optional(Type.String()),
-        costPrice: Type.Optional(Type.Union([Type.Number({ minimum: 0 }), Type.Null()], { description: "Rupees per unit; null clears it." })),
+        costPrice: Type.Optional(Type.Union([Type.Number({ minimum: 0 }), Type.Null()], { description: "Rupees per unit." })),
         wholeFamily: Type.Optional(Type.Boolean({ description: "Apply costPrice to every size and colour of this design." })),
         binLocation: Type.Optional(Type.Union([Type.String(), Type.Null()])),
         weightGrams: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])),
@@ -444,7 +444,7 @@ export const restockPlan = defineTool({
   description: [
     "The restock planner (what to buy for open orders): one entry per design with a size × colour grid of needed / have / buy.",
     "view: the plan (largest buys first); rebuild: start it over from the current open orders (loses edits);",
-    "update: change cells by id (have, buyOverride or null, excluded); mark_in_stock: cells we have enough of (have = needed).",
+    "update: change cells by id (have, buyOverride, excluded; clear buyOverride to go back to the worked-out buy); mark_in_stock: cells we have enough of (have = needed).",
   ].join(" "),
   parameters: Type.Object({
     action: StringEnum(["view", "rebuild", "update", "mark_in_stock"]),

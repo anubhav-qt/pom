@@ -52,7 +52,7 @@ const colourOf = (v: StoreVariant) => {
   return key ? attrs[key]?.trim() || null : null;
 };
 
-async function toParibelle(video: VideoRow, v: VideoVersion, a: { product?: string; colours?: string[] }, ctx: ToolContext) {
+async function toParibelle(video: VideoRow, v: VideoVersion, a: { product?: string; colours?: string[] | null }, ctx: ToolContext) {
   if (!storeApiUrl()) throw new ToolError("paribelle.in isn't connected on this server.");
   if (!a.product?.trim()) throw new ToolError("Which product (product: its id or slug)?");
   const product = await getProduct(a.product);
@@ -68,7 +68,9 @@ async function toParibelle(video: VideoRow, v: VideoVersion, a: { product?: stri
   const variants = product.productVariants ?? [];
   const withPhotos = [...new Set(variants.filter((x) => x.images?.some((u) => !isVideoUrl(u))).map(colourOf).filter((c): c is string => !!c))];
   let colours = withPhotos;
-  if (a.colours) {
+  if (a.colours === null) {
+    colours = [];
+  } else if (a.colours) {
     const unknown = a.colours.filter((c) => !withPhotos.some((w) => w.toLowerCase() === c.trim().toLowerCase()));
     if (unknown.length) {
       throw new ToolError(
@@ -151,13 +153,24 @@ async function toParibelle(video: VideoRow, v: VideoVersion, a: { product?: stri
   };
 }
 
+/** Which galleries a video goes into, for its summary. */
+function whichGalleries(colours: string[] | null | undefined) {
+  if (colours === null) {
+    return " (gallery only)";
+  }
+  if (colours) {
+    return ` (${colours.join(", ")})`;
+  }
+  return "";
+}
+
 export const videoPublish = defineTool({
   name: "video_publish",
   label: "Publish a video",
   description: [
     "Send a final version of a library video to paribelle.in. It goes live straight away, so publish only what they asked for.",
     "to 'paribelle': adds it to a paribelle.in product (product: id or slug), last in the product's gallery and in each colour's own gallery,",
-    "where the storefront plays it. colours: which colours with their own photos get it (default every one; [] for the product's gallery only).",
+    "where the storefront plays it. colours: which colours with their own photos get it (default every one; clear colours for the product's gallery only).",
     "The product needs at least 2 photos.",
     "Each version goes to a product once; video_library get shows where a video went. Instagram: instagram_post.",
   ].join(" "),
@@ -166,12 +179,11 @@ export const videoPublish = defineTool({
     version: optional(Type.Integer({ description: "Default: its latest final." })),
     to: StringEnum(["paribelle"]),
     product: optional(Type.String()),
-    colours: optional(Type.Array(Type.String(), { maxItems: 40, description: "Default every colour; [] for the product's gallery only." })),
+    colours: optional(Type.Union([Type.Array(Type.String(), { maxItems: 40 }), Type.Null()], { description: "Default every colour. Cleared: the product's gallery only." })),
   }),
   kind: "store",
   ownerOnly: true,
-  summary: (a) =>
-    `Add video:${a.videoId}${a.version ? `@${a.version}` : ""} to paribelle.in product ${a.product ?? "?"}${a.colours ? (a.colours.length ? ` (${a.colours.join(", ")})` : " (gallery only)") : ""}`,
+  summary: (a) => `Add video:${a.videoId}${a.version ? `@${a.version}` : ""} to paribelle.in product ${a.product ?? "?"}${whichGalleries(a.colours)}`,
   async execute(a, ctx) {
     const video = await getVideo(a.videoId);
     if (!video) throw new ToolError(`There's no video:${a.videoId}. video_library list shows them.`);
