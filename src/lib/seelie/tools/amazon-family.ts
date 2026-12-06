@@ -1,8 +1,8 @@
 /**
  * A new Amazon size-and-colour family, built from one of our own listings (`like`).
  * The template gives the product type and the facts that stay the same (care, weight,
- * country, exemption, manufacturer); everything about the template's own piece is
- * replaced (name, colour, size, price, photos) or left out (its measurements).
+ * country, exemption, manufacturer; see SAME); everything about the template's own design
+ * is replaced (name, colour, size, price, photos) or left out (its measurements, neck, work).
  * Pure: list_product reads the listings and Amazon's rules, then calls planFamily.
  */
 
@@ -10,34 +10,36 @@ export type Entry = Record<string, unknown>;
 export type Attrs = Record<string, Entry[]>;
 export type Listing = { sku: string; productType: string; attributes: Attrs };
 
-/** What a template listing says about its own piece: set again for the new one, never copied. */
-const OWN = new Set([
-  "externally_assigned_product_identifier",
-  "merchant_suggested_asin",
-  "child_parent_sku_relationship",
-  "parentage_level",
-  "variation_theme",
-  "item_name",
-  "model_name",
-  "design_name",
-  "part_number",
-  "color",
-  "size",
-  "apparel_size",
-  "purchasable_offer",
-  "list_price",
-  "fulfillment_availability",
-  "main_product_image_locator",
-  "swatch_product_image_locator",
-  "bullet_point",
-  "product_description",
-  "fabric_type",
-  "generic_keyword",
-  // One size's measurements: wrong for every other size.
-  "chest",
-  "waist_size",
-  "shoulder_to_bottom_hem_length",
-  "leg_hem_opening_width",
+/**
+ * The facts a template listing shares with any garment of ours of its kind: who makes and
+ * packs it, where, its tax code and declarations, the category, the parcel and its care.
+ * Only these are copied. Everything else describes the template's own design (its neck,
+ * sleeves, pockets, work, even a cricket team someone once typed in) and would be untrue
+ * of the new one: Amazon's check asks for any of those it needs, and they come from `facts`.
+ */
+const SAME = new Set([
+  "brand",
+  "manufacturer",
+  "rtip_manufacturer_contact_information",
+  "packer_contact_information",
+  "importer_contact_information",
+  "country_of_origin",
+  "external_product_information",
+  "supplier_declared_dg_hz_regulation",
+  "supplier_declared_has_product_identifier_exemption",
+  "batteries_required",
+  "condition_type",
+  "merchant_shipping_group",
+  "skip_offer",
+  "recommended_browse_nodes",
+  "department",
+  "target_gender",
+  "age_range_description",
+  "care_instructions",
+  "item_weight",
+  "item_package_weight",
+  "item_dimensions",
+  "item_package_dimensions",
 ]);
 
 export type SizeIn = { size: string; stock: number; sku?: string };
@@ -196,10 +198,9 @@ export function withValue(template: Attrs, key: string, value: string | number |
 export function fixedFacts(template: Attrs): Attrs {
   const out: Attrs = {};
   for (const [key, value] of Object.entries(template)) {
-    if (OWN.has(key) || key.startsWith("other_product_image_locator")) {
-      continue;
+    if (SAME.has(key)) {
+      out[key] = structuredClone(value);
     }
-    out[key] = structuredClone(value);
   }
   return out;
 }
