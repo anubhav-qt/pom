@@ -56,7 +56,7 @@ const params = Type.Object({
   like: Type.Optional(Type.String({ description: "An Amazon seller SKU of ours for a similar garment (amazon_listings): its product type and fixed facts (care, weight, country, exemption, manufacturer) are copied. Needed for Amazon." })),
   amazonFacts: Type.Optional(
     Type.Record(Type.String(), Type.String(), {
-      description: "Amazon facts that differ from `like`'s, by Amazon attribute name, e.g. { pattern: 'Floral Print', neck: 'Round Neck' }, or a value Amazon's check asked for (a yes/no as 'true' or 'false', e.g. batteries_required: 'false').",
+      description: "Amazon facts about this design, by Amazon attribute name, e.g. { pattern: 'Floral Print', neck: 'Round Neck' }: the ones Amazon's check asks for, from the photos and what the owner said, or a fixed fact that differs from `like`'s (a yes/no as 'true' or 'false', e.g. batteries_required: 'false').",
     }),
   ),
   categoryNames: Type.Optional(Type.Array(Type.String(), { description: "paribelle.in categories (default Kurtis)." })),
@@ -230,7 +230,8 @@ export const listProduct = defineTool({
     "A new garment in one step, in one or several colours and sizes: its SKUs and stock in the OMS, the product on paribelle.in (live unless",
     "storeStatus is draft), and the Amazon family (one child per colour and size under a parent SKU = code), copied from one of our Amazon",
     "listings for a similar garment (`like`) for the product type and fixed facts: care, weight, dimensions, country, manufacturer, packer,",
-    "HSN and the barcode (GTIN) exemption all come from it, so never ask the owner for them. Amazon checks every listing first; if it would",
+    "HSN and the barcode (GTIN) exemption all come from it, so never ask the owner for them. Its design details (neck, sleeves, pattern, work)",
+    "are not copied; any Amazon asks for go in amazonFacts, read from the photos. Amazon checks every listing first; if it would",
     "refuse any, nothing is made anywhere and its reasons come back: fix them (another `like`, or amazonFacts) and call again.",
     "Photos: chat:N, asset:N or URLs, cover first; Amazon's main photo should be on pure white (photo_edit, then amazonMainPhoto).",
     "The OMS keeps stock; a SKU that already exists is left as it is. Already on paribelle.in: where amazon, with the store's SKUs.",

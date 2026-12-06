@@ -109,6 +109,30 @@ test("the template's own piece is not copied: name, measurements, keywords, old 
   assert.equal(attrs.other_product_image_locator_1, undefined);
 });
 
+test("the template's garment details are not copied: they describe another design", () => {
+  const attrs = templateAttrs();
+  attrs.neck = [{ language_tag: "en_IN", value: "Collared", marketplace_id: MP }];
+  attrs.number_of_pockets = [{ value: 2, marketplace_id: MP }];
+  attrs.team_name = [{ language_tag: "en_IN", value: "Rajasthan Royals", marketplace_id: MP }];
+  attrs.embellishment_feature = [{ language_tag: "en_IN", value: "Decorative Buttons", marketplace_id: MP }];
+  attrs.number_of_items = [{ value: 2, marketplace_id: MP }];
+  attrs.product_site_launch_date = [{ value: "2026-07-21T18:30:00.000Z", marketplace_id: MP }];
+  const oldParent: Listing = { sku: "AR-KUHU-HS96", productType: "SALWAR_SUIT_SET", attributes: { neck: attrs.neck, sleeve: [{ type: [{ value: "Bell Sleeve" }], marketplace_id: MP }] } };
+  const template: Listing = { sku: "6N-2RXO-WGWQ", productType: "SALWAR_SUIT_SET", attributes: attrs };
+  const plan = planFamily(input({ template, parent: oldParent }));
+  for (const listing of plan) {
+    for (const key of ["neck", "sleeve", "number_of_pockets", "team_name", "embellishment_feature", "number_of_items", "product_site_launch_date"]) {
+      assert.equal(listing.body.attributes[key], undefined, `${listing.sku} has ${key}`);
+    }
+  }
+});
+
+test("garment details Amazon asks for come from the facts given for this design", () => {
+  const [parent, child] = planFamily(input({ facts: { neck: "Split Neck" } }));
+  assert.equal(parent.body.attributes.neck[0].value, "Split Neck");
+  assert.equal(child.body.attributes.neck[0].value, "Split Neck");
+});
+
 test("the fixed facts come from the template, so the owner is never asked for them", () => {
   const [, child] = planFamily(input());
   const attrs = child.body.attributes;
