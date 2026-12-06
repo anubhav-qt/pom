@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { amazonRequest } from "./amazon-query";
+import { amazonRequest, listingPutSku } from "./amazon-query";
 
 const IN = "A21TJRUUN4KGV";
 
@@ -28,4 +28,12 @@ test("a query written into the path moves into the query", () => {
 test("numbers and true/false become text, and the query wins over the path", () => {
   const out = amazonRequest("/fba/inventory/v1/summaries?details=false", { details: true, pageSize: 50 }, IN);
   assert.deepEqual(out.query, { details: "true", pageSize: "50" });
+});
+
+test("a whole-listing PUT names its SKU; anything else doesn't", () => {
+  assert.equal(listingPutSku("PUT", "/listings/2021-08-01/items/S1/PB-FLORAL-SET"), "PB-FLORAL-SET");
+  assert.equal(listingPutSku("PUT", "/listings/2021-08-01/items/S1/PB%2F1"), "PB/1");
+  assert.equal(listingPutSku("PATCH", "/listings/2021-08-01/items/S1/PB-1"), null);
+  assert.equal(listingPutSku("GET", "/listings/2021-08-01/items/S1/PB-1"), null);
+  assert.equal(listingPutSku("PUT", "/feeds/2021-06-30/documents"), null);
 });

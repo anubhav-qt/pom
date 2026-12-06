@@ -5,6 +5,7 @@ import { and, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzl
 
 import { adapterFor } from "@/channels";
 import { AmazonAdapter, type AmazonListing } from "@/channels/amazon";
+import { ChannelError } from "@/channels/types";
 import { db } from "@/db";
 import {
   channelAccounts,
@@ -28,7 +29,7 @@ import { editRestockItems, fillRestockItems, rebuildRestockPlan, restockPlan as 
 import { notAmazonError } from "./account-text";
 import { AMAZON_BRAND, withOurBrand } from "./amazon-brand";
 import { isDefinitionPath, schemaUrl, summariseDefinition } from "./amazon-definition";
-import { amazonRequest } from "./amazon-query";
+import { amazonRequest, listingPutSku } from "./amazon-query";
 import { fetchPublic } from "./images";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, ist, listRefs, num, plural, StringEnum } from "./util";
@@ -654,6 +655,19 @@ async function definitionRules(definition: unknown, ctx: ToolContext) {
   }
 }
 
+/** True when the listing at this listings path is on Amazon; false only when Amazon says it isn't (404). */
+async function listingExists(adapter: AmazonAdapter, path: string): Promise<boolean> {
+  try {
+    await adapter.call("GET", path, { query: { marketplaceIds: adapter.marketplace, includedData: "summaries" } });
+    return true;
+  } catch (err) {
+    if (err instanceof ChannelError && err.status === 404) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 export const amazonApi = defineTool({
   name: "amazon_api",
   label: "Amazon SP-API",
@@ -664,7 +678,7 @@ export const amazonApi = defineTool({
     "pricing, fees estimates, reports, notifications. {marketplaceId} and {sellerId} in the path or query are filled in.",
     "A product type's rules (/definitions/2020-09-01/productTypes/{type}?marketplaceIds=…) come back as a short summary: the required fields with their allowed values, and the fields required only in some cases.",
     "GET only reads. Any other method CHANGES Amazon (prices, listings, stock) straight away, without asking; prefer a PATCH with a narrow",
-    "JSON Patch, and read the listing first so the change is exact.",
+    "JSON Patch, and read the listing first so the change is exact. A new listing is never made here: list_product makes it (a PUT for a SKU Amazon doesn't have is refused).",
     `Our listings are under the brand ${AMAZON_BRAND}, never Generic: a listing PUT or PATCH that sets a brand has it set to ${AMAZON_BRAND} for you.`,
   ].join(" "),
   parameters: Type.Object({
@@ -691,6 +705,10 @@ export const amazonApi = defineTool({
     };
     const given = Object.fromEntries(Object.entries(a.query ?? {}).map(([k, v]) => [k, fill(String(v))]));
     const { path, query } = amazonRequest(fill(a.path), given, adapter.marketplace);
+    const putSku = listingPutSku(a.method, path);
+    if (putSku && !(await listingExists(adapter, path))) {
+      throw new ToolError(`${putSku} isn't on Amazon yet: a new listing is made with list_product (where: amazon if it's already on paribelle.in), which copies our listing's facts and checks it with Amazon first.`);
+    }
     const branded = withOurBrand(a.method, path, a.body, adapter.marketplace);
     try {
       const data = await adapter.call(a.method, path, { query, body: branded.body });

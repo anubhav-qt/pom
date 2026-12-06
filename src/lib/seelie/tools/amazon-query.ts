@@ -38,3 +38,17 @@ function splitPath(rawPath: string): [string, [string, string][]] {
   const params = new URLSearchParams(rawPath.slice(mark + 1));
   return [path, [...params.entries()]];
 }
+
+const LISTING_ITEM = /^\/listings\/\d{4}-\d{2}-\d{2}\/items\/[^/]+\/([^/]+)$/;
+
+/** The seller SKU a listings PUT writes (a whole listing, new or replaced), or null for any other call. */
+export function listingPutSku(method: string, path: string): string | null {
+  if (method !== "PUT") {
+    return null;
+  }
+  const hit = LISTING_ITEM.exec(path);
+  if (!hit) {
+    return null;
+  }
+  return decodeURIComponent(hit[1]);
+}

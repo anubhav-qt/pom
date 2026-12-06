@@ -1,0 +1,379 @@
+/**
+ * A new Amazon size-and-colour family, built from one of our own listings (`like`).
+ * The template gives the product type and the facts that stay the same (care, weight,
+ * country, exemption, manufacturer); everything about the template's own piece is
+ * replaced (name, colour, size, price, photos) or left out (its measurements).
+ * Pure: list_product reads the listings and Amazon's rules, then calls planFamily.
+ */
+
+export type Entry = Record<string, unknown>;
+export type Attrs = Record<string, Entry[]>;
+export type Listing = { sku: string; productType: string; attributes: Attrs };
+
+/** What a template listing says about its own piece: set again for the new one, never copied. */
+const OWN = new Set([
+  "externally_assigned_product_identifier",
+  "merchant_suggested_asin",
+  "child_parent_sku_relationship",
+  "parentage_level",
+  "variation_theme",
+  "item_name",
+  "model_name",
+  "design_name",
+  "part_number",
+  "color",
+  "size",
+  "apparel_size",
+  "purchasable_offer",
+  "list_price",
+  "fulfillment_availability",
+  "main_product_image_locator",
+  "swatch_product_image_locator",
+  "bullet_point",
+  "product_description",
+  "fabric_type",
+  "generic_keyword",
+  // One size's measurements: wrong for every other size.
+  "chest",
+  "waist_size",
+  "shoulder_to_bottom_hem_length",
+  "leg_hem_opening_width",
+]);
+
+export type SizeIn = { size: string; stock: number; sku?: string };
+export type ColourIn = { colour: string; photos: string[]; amazonMainPhoto?: string; sizes: SizeIn[] };
+
+/** One allowed size: Amazon's code and the name sellers see. */
+export type SizeCode = { code: string; name: string };
+
+export type FamilyIn = {
+  code: string;
+  name: string;
+  description: string;
+  fabric?: string;
+  bullets?: string[];
+  price: number;
+  mrp?: number;
+  colours: ColourIn[];
+  /** Amazon's photo URLs for each colour, main photo first, in the order of `colours`. */
+  photoUrls: string[][];
+  /** Facts that differ from the template, by Amazon attribute name. */
+  facts?: Record<string, string>;
+  template: Listing;
+  parent: Listing | null;
+  /** Amazon's allowed sizes for the product type; null when its rules couldn't be read. */
+  sizeCodes: SizeCode[] | null;
+  brand: string;
+  marketplaceId: string;
+};
+
+export type PlannedListing = { sku: string; body: { productType: string; requirements: "LISTING"; attributes: Attrs } };
+
+export class FamilyError extends Error {}
+
+function isEntry(value: unknown): value is Entry {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export function entries(value: unknown): Entry[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(isEntry);
+}
+
+/** The words of a colour as a SKU part: "Dusty Pink" is DUSTY-PINK. */
+function skuPart(text: string): string {
+  return text
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** A size's SKU: given, or the code, the colour when there are several, and the size. */
+export function skuOf(code: string, colour: string, size: SizeIn, severalColours: boolean): string {
+  const given = size.sku?.trim();
+  if (given) {
+    return given;
+  }
+  const sizePart = size.size.trim().toUpperCase().replace(/\s+/g, "");
+  if (severalColours) {
+    return `${code.trim()}-${skuPart(colour)}-${sizePart}`;
+  }
+  return `${code.trim()}-${sizePart}`;
+}
+
+/** A size name compared loosely: "2XL", "XXL" and "xx-l" are the same size. */
+function sameSize(name: string): string {
+  const flat = name.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const many = /^([2-9])XL$/.exec(flat);
+  if (many) {
+    return `${"X".repeat(Number(many[1]))}L`;
+  }
+  return flat;
+}
+
+/** Amazon's code for a size; without Amazon's list, the size in lower case for Amazon's check to judge. */
+export function sizeCode(size: string, codes: SizeCode[] | null): string {
+  if (!codes || codes.length === 0) {
+    return size.trim().toLowerCase();
+  }
+  const wanted = sameSize(size);
+  const hit = codes.find((c) => sameSize(c.name) === wanted || sameSize(c.code) === wanted);
+  if (!hit) {
+    const names = codes.map((c) => c.name).slice(0, 40).join(", ");
+    throw new FamilyError(`Amazon has no size "${size}" for this product type. Its sizes: ${names}.`);
+  }
+  return hit.code;
+}
+
+/** Every enum/enumNames pair under a schema node, as allowed sizes. */
+function collectCodes(node: unknown, out: Map<string, string>) {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectCodes(item, out);
+    }
+    return;
+  }
+  if (!isEntry(node)) {
+    return;
+  }
+  if (Array.isArray(node.enum)) {
+    const names = Array.isArray(node.enumNames) ? node.enumNames : [];
+    node.enum.forEach((code, i) => {
+      if (typeof code !== "string" || out.has(code)) {
+        return;
+      }
+      const name = names[i];
+      out.set(code, typeof name === "string" ? name : code);
+    });
+  }
+  for (const value of Object.values(node)) {
+    if (typeof value === "object") {
+      collectCodes(value, out);
+    }
+  }
+}
+
+/** The sizes Amazon allows in a product type's rules (apparel_size's size), or null if it has none. */
+export function sizeCodesFrom(schema: unknown): SizeCode[] | null {
+  if (!isEntry(schema) || !isEntry(schema.properties)) {
+    return null;
+  }
+  const field = schema.properties.apparel_size;
+  if (!isEntry(field) || !isEntry(field.items) || !isEntry(field.items.properties)) {
+    return null;
+  }
+  const out = new Map<string, string>();
+  collectCodes(field.items.properties.size, out);
+  if (out.size === 0) {
+    return null;
+  }
+  return [...out].map(([code, name]) => ({ code, name }));
+}
+
+/** The template's own shape for a text attribute (its marketplace, language), with a new value. */
+export function withValue(template: Attrs, key: string, value: string | number, marketplaceId: string): Entry[] {
+  const first = template[key]?.[0];
+  if (!first) {
+    const fresh: Entry = { value, marketplace_id: marketplaceId };
+    if (typeof value === "string") {
+      fresh.language_tag = "en_IN";
+    }
+    return [fresh];
+  }
+  const out = structuredClone(first);
+  delete out.standardized_values;
+  if ("value" in out || !("size" in out)) {
+    out.value = value;
+  } else {
+    out.size = value;
+  }
+  return [out];
+}
+
+export function fixedFacts(template: Attrs): Attrs {
+  const out: Attrs = {};
+  for (const [key, value] of Object.entries(template)) {
+    if (OWN.has(key) || key.startsWith("other_product_image_locator")) {
+      continue;
+    }
+    out[key] = structuredClone(value);
+  }
+  return out;
+}
+
+export function pictures(urls: string[], marketplaceId: string): Attrs {
+  const out: Attrs = {};
+  urls.slice(0, 9).forEach((url, i) => {
+    let key = `other_product_image_locator_${i}`;
+    if (i === 0) {
+      key = "main_product_image_locator";
+    }
+    out[key] = [{ media_location: url, marketplace_id: marketplaceId }];
+  });
+  return out;
+}
+
+/** The template's offer with our price and MRP; its own price limits and sale are dropped. */
+export function offer(template: Attrs, price: number, mrp: number | undefined, marketplaceId: string): Entry[] {
+  const first = template.purchasable_offer?.[0];
+  let out: Entry = { currency: "INR", marketplace_id: marketplaceId, audience: "ALL" };
+  if (first) {
+    out = structuredClone(first);
+  }
+  out.our_price = [{ schedule: [{ value_with_tax: price }] }];
+  out.maximum_retail_price = [{ schedule: [{ value_with_tax: mrp ?? price }] }];
+  delete out.minimum_seller_allowed_price;
+  delete out.maximum_seller_allowed_price;
+  delete out.discounted_price;
+  delete out.start_at;
+  delete out.end_at;
+  return [out];
+}
+
+export function stockLine(template: Attrs, quantity: number): Entry[] {
+  const first = template.fulfillment_availability?.[0];
+  // Amazon-fulfilled (FBA) stock is Amazon's count: it can't be set here.
+  if (first && first.fulfillment_channel_code && first.fulfillment_channel_code !== "DEFAULT") {
+    return [structuredClone(first)];
+  }
+  return [{ fulfillment_channel_code: "DEFAULT", quantity }];
+}
+
+/** The family's theme: the template's when it covers what varies, else one that does. */
+export function themeFor(template: Entry[] | undefined, byColour: boolean, bySize: boolean): Entry[] {
+  const first = template?.[0];
+  const name = typeof first?.name === "string" ? first.name.toUpperCase() : "";
+  const coversColour = !byColour || name.includes("COLOR");
+  const coversSize = !bySize || name.includes("SIZE");
+  if (first && coversColour && coversSize) {
+    return [structuredClone(first)];
+  }
+  if (byColour && bySize) {
+    return [{ name: "SIZE/COLOR" }];
+  }
+  if (byColour) {
+    return [{ name: "COLOR" }];
+  }
+  return [{ name: "SIZE" }];
+}
+
+/** The size attribute for one child: apparel_size with the size changed, or a plain size. */
+function sizeAttrs(a: FamilyIn, size: string): Attrs {
+  const template = a.template.attributes;
+  const apparel = template.apparel_size?.[0];
+  if (apparel) {
+    const out = structuredClone(apparel);
+    out.size = sizeCode(size, a.sizeCodes);
+    return { apparel_size: [out] };
+  }
+  return { size: withValue(template, "size", size.trim(), a.marketplaceId) };
+}
+
+/** Text every listing of the family shares, and the owner's facts that differ from the template. */
+function sharedText(a: FamilyIn, colour: string | null): Attrs {
+  const template = a.template.attributes;
+  const mp = a.marketplaceId;
+  const out: Attrs = {
+    item_name: withValue(template, "item_name", `${a.brand} ${a.name.trim()}`, mp),
+    product_description: withValue(template, "product_description", a.description.trim(), mp),
+  };
+  if (colour) {
+    out.color = withValue(template, "color", colour.trim(), mp);
+  }
+  if (template.model_name) {
+    out.model_name = withValue(template, "model_name", a.name.trim(), mp);
+  }
+  if (template.design_name) {
+    out.design_name = withValue(template, "design_name", a.name.trim(), mp);
+  }
+  if (template.part_number) {
+    out.part_number = withValue(template, "part_number", a.code.trim(), mp);
+  }
+  if (a.fabric) {
+    out.fabric_type = withValue(template, "fabric_type", a.fabric.trim(), mp);
+  }
+  if (a.bullets?.length) {
+    const shape = template.bullet_point?.[0] ?? { language_tag: "en_IN", marketplace_id: mp };
+    out.bullet_point = a.bullets.map((b) => ({ ...structuredClone(shape), value: b.trim() }));
+  }
+  for (const [key, value] of Object.entries(a.facts ?? {})) {
+    out[key] = withValue(template, key, value.trim(), mp);
+  }
+  return out;
+}
+
+/** Our brand on every listing, and as the manufacturer where the template names one. */
+function ourBrand(attrs: Attrs, brand: string, marketplaceId: string) {
+  attrs.brand = [{ value: brand, marketplace_id: marketplaceId }];
+  if (attrs.manufacturer) {
+    attrs.manufacturer = withValue(attrs, "manufacturer", brand, marketplaceId);
+  }
+}
+
+/** The listings to send: a parent when there's more than one piece, then one child per colour and size. */
+export function planFamily(a: FamilyIn): PlannedListing[] {
+  const mp = a.marketplaceId;
+  const template = a.template.attributes;
+  const severalColours = a.colours.length > 1;
+  const sizeNames = new Set(a.colours.flatMap((c) => c.sizes.map((s) => sameSize(s.size))));
+  const pieces = a.colours.reduce((n, c) => n + c.sizes.length, 0);
+  const family = pieces > 1;
+  const theme = themeFor(a.parent?.attributes.variation_theme ?? template.variation_theme, severalColours, sizeNames.size > 1);
+
+  const plan: PlannedListing[] = [];
+  if (family) {
+    let facts = fixedFacts(template);
+    if (a.parent) {
+      facts = fixedFacts(a.parent.attributes);
+    }
+    let colour: string | null = null;
+    if (!severalColours) {
+      colour = a.colours[0].colour;
+    }
+    plan.push({
+      sku: a.code.trim(),
+      body: {
+        productType: a.parent?.productType ?? a.template.productType,
+        requirements: "LISTING",
+        attributes: {
+          ...facts,
+          ...sharedText(a, colour),
+          ...pictures(a.photoUrls[0] ?? [], mp),
+          parentage_level: [{ value: "parent", marketplace_id: mp }],
+          variation_theme: theme,
+        },
+      },
+    });
+  }
+
+  const facts = fixedFacts(template);
+  a.colours.forEach((colour, i) => {
+    for (const size of colour.sizes) {
+      const attributes: Attrs = {
+        ...facts,
+        ...sharedText(a, colour.colour),
+        ...sizeAttrs(a, size.size),
+        ...pictures(a.photoUrls[i] ?? [], mp),
+        purchasable_offer: offer(template, a.price, a.mrp, mp),
+        fulfillment_availability: stockLine(template, size.stock),
+      };
+      if (family) {
+        attributes.parentage_level = [{ value: "child", marketplace_id: mp }];
+        attributes.child_parent_sku_relationship = [{ child_relationship_type: "variation", parent_sku: a.code.trim(), marketplace_id: mp }];
+        attributes.variation_theme = theme;
+      }
+      plan.push({
+        sku: skuOf(a.code, colour.colour, size, severalColours),
+        body: { productType: a.template.productType, requirements: "LISTING", attributes },
+      });
+    }
+  });
+
+  for (const listing of plan) {
+    ourBrand(listing.body.attributes, a.brand, mp);
+  }
+  return plan;
+}
