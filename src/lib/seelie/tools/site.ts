@@ -3,6 +3,7 @@ import "server-only";
 import { Type } from "@paribelle/pi-ai";
 
 import { STORE_VENDOR_ID } from "../store";
+import { fromNamedValues, NamedValues, toNamedValues } from "./named-values";
 import { call, enabled, getProduct, rehost, slugify } from "./store";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { plural, StringEnum } from "./util";
@@ -156,7 +157,7 @@ export const storeSettings = defineTool({
         address: Type.Optional(Type.String()),
         copyright: Type.Optional(Type.String()),
         social: Type.Optional(
-          Type.Record(Type.String(), Type.String(), { description: `Platform to URL (${SOCIAL.join(", ")}); an empty URL removes that link. Others are kept.` }),
+          NamedValues(Type.String(), { description: `Links, each named by its platform (${SOCIAL.join(", ")}) with its URL as the value; an empty URL removes that link. Others are kept.` }),
         ),
       }),
     ),
@@ -206,7 +207,7 @@ export const storeSettings = defineTool({
     if (pan && !PAN.test(pan)) throw new ToolError(`${pan} isn't a PAN (5 letters, 4 digits, 1 letter). Nothing was changed.`);
     if (biz.postalCode && !/^\d{6}$/.test(biz.postalCode.trim())) throw new ToolError("A pincode is 6 digits. Nothing was changed.");
     if (biz.storeName !== undefined && !biz.storeName.trim()) throw new ToolError("The business needs a store name. Nothing was changed.");
-    const unknownSocial = Object.keys(a.footer?.social ?? {}).filter((p) => !SOCIAL.includes(p.toLowerCase() as (typeof SOCIAL)[number]));
+    const unknownSocial = Object.keys(fromNamedValues(a.footer?.social) ?? {}).filter((p) => !SOCIAL.includes(p.toLowerCase() as (typeof SOCIAL)[number]));
     if (unknownSocial.length) throw new ToolError(`The footer has links for ${SOCIAL.join(", ")} only, not ${unknownSocial.join(", ")}. Nothing was changed.`);
 
     const done: string[] = [];
@@ -228,7 +229,7 @@ export const storeSettings = defineTool({
       const f = a.footer;
       const raw = current.footer;
       const social = new Map((raw.socialLinks ?? []).filter((l) => l.url && l.enabled !== false).map((l) => [l.platform.toLowerCase(), l.url]));
-      for (const [platform, url] of Object.entries(f.social ?? {})) {
+      for (const [platform, url] of Object.entries(fromNamedValues(f.social) ?? {})) {
         if (url.trim()) social.set(platform.toLowerCase(), url.trim());
         else social.delete(platform.toLowerCase());
       }
@@ -340,7 +341,7 @@ const SECTION_NAMES = SECTION_TYPES.map((s) => s.slice(0, s.indexOf(":")));
 const SectionSchema = Type.Object({
   type: StringEnum(SECTION_NAMES as unknown as readonly [string, ...string[]]),
   title: Type.Optional(Type.String({ description: "The section's name in the admin's builder." })),
-  settings: Type.Record(Type.String(), Type.Unknown()),
+  settings: NamedValues(Type.Unknown(), { description: "The section's settings, each by name." }),
   visible: Type.Optional(Type.Boolean()),
 });
 
@@ -398,12 +399,12 @@ async function hostSectionImages(sections: { settings: Record<string, unknown> }
   for (const s of sections) s.settings = swap(s.settings) as Record<string, unknown>;
 }
 
-function toSections(input: { type: string; title?: string; settings: Record<string, unknown>; visible?: boolean }[]): PageSection[] {
+function toSections(input: { type: string; title?: string; settings: { name: string; value: unknown }[]; visible?: boolean }[]): PageSection[] {
   return input.map((s, i) => ({
     id: `section-${Date.now()}-${i}`,
     type: s.type,
     title: s.title?.trim() || s.type,
-    settings: s.settings,
+    settings: fromNamedValues(s.settings),
     order: i,
     visible: s.visible ?? true,
   }));
@@ -462,7 +463,7 @@ export const storePages = defineTool({
           excerpt: page.excerpt ?? null,
           metaTitle: page.metaTitle ?? null,
           metaDescription: page.metaDescription ?? null,
-          ...(sections ? { sections: sections.map(({ type, title, settings, visible }) => ({ type, title, settings, visible })) } : { content: page.content }),
+          ...(sections ? { sections: sections.map(({ type, title, settings, visible }) => ({ type, title, settings: toNamedValues(settings), visible })) } : { content: page.content }),
         },
       };
     }
