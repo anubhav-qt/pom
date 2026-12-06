@@ -174,7 +174,7 @@ export function sizeCodesFrom(schema: unknown): SizeCode[] | null {
 }
 
 /** The template's own shape for a text attribute (its marketplace, language), with a new value. */
-export function withValue(template: Attrs, key: string, value: string | number, marketplaceId: string): Entry[] {
+export function withValue(template: Attrs, key: string, value: string | number | boolean, marketplaceId: string): Entry[] {
   const first = template[key]?.[0];
   if (!first) {
     const fresh: Entry = { value, marketplace_id: marketplaceId };
@@ -300,9 +300,22 @@ function sharedText(a: FamilyIn, colour: string | null): Attrs {
     out.bullet_point = a.bullets.map((b) => ({ ...structuredClone(shape), value: b.trim() }));
   }
   for (const [key, value] of Object.entries(a.facts ?? {})) {
-    out[key] = withValue(template, key, value.trim(), mp);
+    out[key] = withValue(template, key, factValue(value), mp);
   }
   return out;
+}
+
+/** An owner's fact as Amazon wants it: "true" and "false" are yes/no answers, not text. */
+function factValue(text: string): string | boolean {
+  const trimmed = text.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "true") {
+    return true;
+  }
+  if (lower === "false") {
+    return false;
+  }
+  return trimmed;
 }
 
 /** Our brand on every listing, and as the manufacturer where the template names one. */
@@ -325,9 +338,11 @@ export function planFamily(a: FamilyIn): PlannedListing[] {
 
   const plan: PlannedListing[] = [];
   if (family) {
+    // The template's facts first: Amazon asks a new parent for some (batteries) that our
+    // older parents were made without. The old parent's own facts win where it has them.
     let facts = fixedFacts(template);
     if (a.parent) {
-      facts = fixedFacts(a.parent.attributes);
+      facts = { ...facts, ...fixedFacts(a.parent.attributes) };
     }
     let colour: string | null = null;
     if (!severalColours) {
