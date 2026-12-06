@@ -11,7 +11,7 @@ import { linkParibelleCatalogue } from "@/lib/paribelle";
 import { AMAZON_BRAND } from "./amazon-brand";
 import { schemaUrl } from "./amazon-definition";
 import { noAmazonListingText } from "./amazon-errors";
-import { entries, FamilyError, planFamily, sizeCodesFrom, skuOf, type Attrs, type ColourIn, type Listing, type PlannedListing, type SizeCode } from "./amazon-family";
+import { allowedValuesFrom, entries, FamilyError, planFamily, refusalOf, sizeCodesFrom, skuOf, type Attrs, type ColourIn, type Listing, type PlannedListing, type SizeCode } from "./amazon-family";
 import { amazonAccount, amazonAdapter, amazonSkuOf } from "./catalogue";
 import { fetchPublic } from "./images";
 import { createStoreProducts, enabled as storeEnabled, rehost } from "./store";
@@ -108,8 +108,8 @@ async function readListing(account: AmazonAccount, sku: string): Promise<Listing
   }
 }
 
-/** Amazon's allowed sizes for a product type, from its rules file; null if they can't be read (Amazon's check still judges). */
-async function amazonSizes(account: AmazonAccount, productType: string, ctx: ToolContext): Promise<SizeCode[] | null> {
+/** A product type's rules file (its sizes, the values each attribute allows); null if it can't be read (Amazon's check still judges). */
+async function amazonRules(account: AmazonAccount, productType: string, ctx: ToolContext): Promise<unknown> {
   const adapter = amazonAdapter(account);
   try {
     const definition = await adapter.call("GET", `/definitions/2020-09-01/productTypes/${encodeURIComponent(productType)}`, {
@@ -117,15 +117,15 @@ async function amazonSizes(account: AmazonAccount, productType: string, ctx: Too
     });
     const url = schemaUrl(definition);
     if (!url) return null;
-    ctx.progress("Reading Amazon's sizes for this product type…");
+    ctx.progress("Reading Amazon's rules for this product type…");
     const file = await fetchPublic(url, ctx.signal, { maxBytes: 40 * 1024 * 1024, timeoutMs: 60_000, accept: "application/json" });
-    return sizeCodesFrom(JSON.parse(file.bytes.toString("utf8")));
+    return JSON.parse(file.bytes.toString("utf8"));
   } catch {
     return null;
   }
 }
 
-async function planAmazon(a: Params, photoUrls: string[][], account: AmazonAccount, ctx: ToolContext): Promise<PlannedListing[]> {
+async function planAmazon(a: Params, photoUrls: string[][], account: AmazonAccount, ctx: ToolContext): Promise<{ plan: PlannedListing[]; rules: unknown }> {
   if (!a.like?.trim()) throw new ToolError("For Amazon, give `like`: the seller SKU of one of our Amazon listings for a similar garment (amazon_listings finds one).");
   const likeSku = await amazonSkuOf(account.id, a.like.trim());
   const template = await readListing(account, likeSku);
@@ -135,12 +135,13 @@ async function planAmazon(a: Params, photoUrls: string[][], account: AmazonAccou
   if (typeof parentSku === "string") {
     parent = await readListing(account, parentSku);
   }
+  const rules = await amazonRules(account, template.productType, ctx);
   let sizeCodes: SizeCode[] | null = null;
   if (template.attributes.apparel_size) {
-    sizeCodes = await amazonSizes(account, template.productType, ctx);
+    sizeCodes = sizeCodesFrom(rules);
   }
   try {
-    return planFamily({
+    const plan = planFamily({
       code: a.code,
       name: a.name,
       description: a.description,
@@ -157,10 +158,38 @@ async function planAmazon(a: Params, photoUrls: string[][], account: AmazonAccou
       brand: AMAZON_BRAND,
       marketplaceId: amazonAdapter(account).marketplace,
     });
+    return { plan, rules };
   } catch (err) {
     if (err instanceof FamilyError) throw new ToolError(err.message);
     throw err;
   }
+}
+
+/**
+ * Amazon's refusal, each thing once. What it wants is about this design (its style, length,
+ * pieces, occasion): the model fills it from the photos and calls again, without the owner.
+ */
+function refusalData(refused: { sku: string; errors: string[] }[], rules: unknown) {
+  const { missing, otherErrors } = refusalOf(refused);
+  const wanted = missing.map((attribute) => {
+    const allowed = allowedValuesFrom(rules, attribute);
+    if (allowed) {
+      return { attribute, pickOneOf: allowed.slice(0, 60) };
+    }
+    return { attribute };
+  });
+  let next = "Fix what Amazon names (amazonFacts, or a different `like`) and call list_product again, or use where: paribelle for the store alone.";
+  if (wanted.length) {
+    next =
+      "Put a value for every attribute in amazonWants into amazonFacts (from pickOneOf where given), worked out from the photos and what the owner said, and call list_product again now. These describe the garment, so don't ask the owner.";
+  }
+  return {
+    made: "nothing (Amazon would refuse it, so nothing was made anywhere)",
+    ...(wanted.length ? { amazonWants: wanted } : {}),
+    ...(otherErrors.length ? { otherErrors } : {}),
+    listingsRefused: refused.length,
+    next,
+  };
 }
 
 async function putAmazon(account: AmazonAccount, plan: PlannedListing[], preview: boolean) {
@@ -264,17 +293,12 @@ export const listProduct = defineTool({
     if (toAmazon) {
       amazon = await amazonAccount();
       ctx.progress("Asking Amazon to check the listing…");
-      plan = await planAmazon(a, amazonPhotos, amazon, ctx);
+      const planned = await planAmazon(a, amazonPhotos, amazon, ctx);
+      plan = planned.plan;
       const checked = await putAmazon(amazon, plan, true);
       const refused = checked.filter((c) => c.errors.length);
       if (refused.length) {
-        return {
-          data: {
-            made: "nothing (Amazon would refuse it, so nothing was made anywhere)",
-            amazonRefused: refused,
-            next: "Fix what Amazon names (amazonFacts for a value it wants, or a different `like`) and call list_product again, or use where: paribelle for the store alone.",
-          },
-        };
+        return { data: refusalData(refused, planned.rules) };
       }
     }
 

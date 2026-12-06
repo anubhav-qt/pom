@@ -175,6 +175,40 @@ export function sizeCodesFrom(schema: unknown): SizeCode[] | null {
   return [...out].map(([code, name]) => ({ code, name }));
 }
 
+/** The values Amazon's rules allow for an attribute, as Amazon's codes; null where it takes any. */
+export function allowedValuesFrom(schema: unknown, attribute: string): string[] | null {
+  if (!isEntry(schema) || !isEntry(schema.properties)) {
+    return null;
+  }
+  const field = schema.properties[attribute];
+  if (!isEntry(field) || !isEntry(field.items) || !isEntry(field.items.properties)) {
+    return null;
+  }
+  const out = new Map<string, string>();
+  collectCodes(field.items.properties.value, out);
+  if (out.size === 0) {
+    return null;
+  }
+  return [...out.keys()];
+}
+
+/** What Amazon's check said, each thing once: the attributes it wants, then its other complaints. */
+export function refusalOf(refused: { sku: string; errors: string[] }[]): { missing: string[]; otherErrors: string[] } {
+  const missing = new Set<string>();
+  const otherErrors = new Set<string>();
+  for (const listing of refused) {
+    for (const error of listing.errors) {
+      const wanted = /required but missing\. \(([^)]+)\)$/.exec(error);
+      if (wanted) {
+        missing.add(wanted[1]);
+      } else {
+        otherErrors.add(error);
+      }
+    }
+  }
+  return { missing: [...missing], otherErrors: [...otherErrors] };
+}
+
 /** The template's own shape for a text attribute (its marketplace, language), with a new value. */
 export function withValue(template: Attrs, key: string, value: string | number | boolean, marketplaceId: string): Entry[] {
   const first = template[key]?.[0];
@@ -301,13 +335,16 @@ function sharedText(a: FamilyIn, colour: string | null): Attrs {
     out.bullet_point = a.bullets.map((b) => ({ ...structuredClone(shape), value: b.trim() }));
   }
   for (const [key, value] of Object.entries(a.facts ?? {})) {
-    out[key] = withValue(template, key, factValue(value), mp);
+    out[key] = withValue(template, key, factValue(value, template[key]?.[0]?.value), mp);
   }
   return out;
 }
 
-/** An owner's fact as Amazon wants it: "true" and "false" are yes/no answers, not text. */
-function factValue(text: string): string | boolean {
+/**
+ * A fact as Amazon wants it: "true" and "false" are yes/no answers, not text, and a number
+ * stays a number where our listings hold one there (number_of_items: 3, not "3").
+ */
+function factValue(text: string, sample: unknown): string | number | boolean {
   const trimmed = text.trim();
   const lower = trimmed.toLowerCase();
   if (lower === "true") {
@@ -315,6 +352,9 @@ function factValue(text: string): string | boolean {
   }
   if (lower === "false") {
     return false;
+  }
+  if (typeof sample === "number" && trimmed !== "" && Number.isFinite(Number(trimmed))) {
+    return Number(trimmed);
   }
   return trimmed;
 }
