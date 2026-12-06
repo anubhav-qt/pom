@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { FamilyError, planFamily, sizeCode, sizeCodesFrom, skuOf, themeFor, type Attrs, type FamilyIn, type Listing } from "./amazon-family";
+import { allowedValuesFrom, FamilyError, planFamily, refusalOf, sizeCode, sizeCodesFrom, skuOf, themeFor, type Attrs, type FamilyIn, type Listing } from "./amazon-family";
 
 const MP = "A21TJRUUN4KGV";
 
@@ -245,4 +245,39 @@ test("SKUs: given, or the code, the colour when there are several, and the size"
   assert.equal(skuOf("PB-1", "Dusty Pink", { size: "M", stock: 1 }, false), "PB-1-M");
   assert.equal(skuOf("PB-1", "Rust / Orange", { size: "M", stock: 1 }, true), "PB-1-RUST-ORANGE-M");
   assert.equal(skuOf("PB-1", "Green", { size: "M", stock: 1, sku: " STORE-7 " }, true), "STORE-7");
+});
+
+test("a number fact stays a number where our listings hold a number", () => {
+  const attrs = templateAttrs();
+  attrs.number_of_items = [{ value: 2, marketplace_id: MP }];
+  const template: Listing = { sku: "6N-2RXO-WGWQ", productType: "SALWAR_SUIT_SET", attributes: attrs };
+  const [, child] = planFamily(input({ template, facts: { number_of_items: " 3 ", style: "Ethnic" } }));
+  assert.equal(child.body.attributes.number_of_items[0].value, 3);
+  assert.equal(child.body.attributes.style[0].value, "Ethnic");
+});
+
+test("a number-like fact stays text where our listings hold text", () => {
+  const [, child] = planFamily(input({ facts: { care_instructions: "30" } }));
+  assert.equal(child.body.attributes.care_instructions[0].value, "30");
+});
+
+test("the values an attribute allows are read from Amazon's rules", () => {
+  const rules = {
+    properties: {
+      occasion_type: { items: { properties: { value: { anyOf: [{ type: "string" }, { enum: ["casual", "festive"], enumNames: ["Casual", "Festive"] }] } } } },
+      style: { items: { properties: { value: { type: "string" } } } },
+    },
+  };
+  assert.deepEqual(allowedValuesFrom(rules, "occasion_type"), ["casual", "festive"]);
+  assert.equal(allowedValuesFrom(rules, "style"), null, "any text");
+  assert.equal(allowedValuesFrom(rules, "nothing_here"), null);
+  assert.equal(allowedValuesFrom(null, "style"), null);
+});
+
+test("Amazon's refusal names each missing attribute once, and other complaints once", () => {
+  const refused = [
+    { sku: "A-M", errors: ["'Style' is required but missing. (style)", "'Occasion' is required but missing. (occasion_type)", "Bad image"] },
+    { sku: "A-L", errors: ["'Occasion' is required but missing. (occasion_type)", "Bad image"] },
+  ];
+  assert.deepEqual(refusalOf(refused), { missing: ["style", "occasion_type"], otherErrors: ["Bad image"] });
 });
