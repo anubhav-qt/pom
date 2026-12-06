@@ -37,6 +37,7 @@ import { PALETTE, templateDocs } from "../media/templates";
 import { describeClip, WATCH_MAX_SECONDS, WATCH_REF, watchBlock } from "../media/watch";
 import { fetchPublic, toJpeg } from "./images";
 import { infoRefs } from "./info-refs";
+import { fromNamedValues, NamedValues } from "./named-values";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { optional, plural, StringEnum } from "./util";
 
@@ -366,7 +367,7 @@ const SceneSchema = Type.Object({
   duration: optional(Type.Number({ minimum: 0.1 })),
   intent: optional(Type.String({ maxLength: 300, description: "What the scene does, with a motion verb for each element (\"the kurta SLAMS in on the drop, the price DRIFTS up\")." })),
   template: optional(Type.String({ description: "A PariBelle template (video_assets templates lists them and their params)." })),
-  params: optional(Type.Record(Type.String(), Type.Unknown(), { description: "The template's params." })),
+  params: optional(NamedValues(Type.Unknown(), { description: "The template's params, each by name." })),
   html: optional(Type.String({ maxLength: 40_000, description: "Your own scene, or more on top of a template. Media as src=\"asset:12\" / url(chat:2)." })),
   css: optional(Type.String({ maxLength: 40_000, description: "CSS for this scene only (nested under it): .title { … }." })),
   script: optional(Type.String({ maxLength: 40_000, description: "GSAP on `tl` in the scene's own seconds (0 = its start): tl.from(q(\".title\"), { y: 80 * U, opacity: 0, duration: 0.8, ease: \"expo.out\" }, 0.3). Also D, W, H, U, K, beats, bars, root." })),
@@ -414,6 +415,14 @@ const SetSchema = Type.Object({
 });
 
 const EMPTY: Composition = { width: 1080, height: 1920, fps: 30, duration: 0, scenes: [] };
+
+/** A scene as the storyboard keeps it: its template params as an object, not pairs. */
+function sceneOf(scene: { params?: { name: string; value: unknown }[] }): Partial<Scene> {
+  if (scene.params === undefined) {
+    return scene as Partial<Scene>;
+  }
+  return { ...scene, params: fromNamedValues(scene.params) } as Partial<Scene>;
+}
 
 /** A composition with `a`'s changes: a whole one, then settings, then scenes added, changed or removed by id. */
 function applyPlan(base: Composition, a: { composition?: Composition; set?: Partial<Composition> & { noSong?: boolean }; scenes?: Partial<Scene>[]; remove?: string[] }): Composition {
@@ -494,7 +503,12 @@ export const videoPlan = defineTool({
       let video = a.videoId ? await getVideo(a.videoId) : null;
       if (a.videoId && !video) throw new ToolError(`There's no video:${a.videoId}. video_library list shows them.`);
       const base = a.from ? await recipeOf(a.from) : ((video?.composition as Composition | null) ?? (video?.version ? versionOf(video).composition : null) ?? EMPTY);
-      const c = applyPlan(base, { composition: a.composition as Composition | undefined, set: a.set as never, scenes: a.scenes as Partial<Scene>[] | undefined, remove: a.remove });
+      let composition: Composition | undefined;
+      if (a.composition) {
+        composition = { ...a.composition, scenes: a.composition.scenes.map(sceneOf) } as Composition;
+      }
+      const scenes = a.scenes?.map(sceneOf);
+      const c = applyPlan(base, { composition, set: a.set as never, scenes, remove: a.remove });
       if (!c.scenes.length) throw new ToolError("The storyboard has no scenes yet: give composition, or scenes.");
 
       if (!video) video = await createVideo({ chatId: ctx.chatId, userId: ctx.user.id, title: a.title?.trim() || "Untitled video", prompt: a.prompt ?? null, composition: c });

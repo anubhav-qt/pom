@@ -31,6 +31,7 @@ import { AMAZON_BRAND, withOurBrand } from "./amazon-brand";
 import { isDefinitionPath, schemaUrl, summariseDefinition } from "./amazon-definition";
 import { amazonRequest, listingPutSku } from "./amazon-query";
 import { fetchPublic } from "./images";
+import { fromNamedValues, NamedValues } from "./named-values";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, ist, listRefs, num, plural, StringEnum } from "./util";
 
@@ -684,7 +685,7 @@ export const amazonApi = defineTool({
   parameters: Type.Object({
     method: StringEnum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
     path: Type.String({ description: "e.g. /catalog/2022-04-01/items/B0ABC12345" }),
-    query: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]))),
+    query: Type.Optional(NamedValues(Type.Union([Type.String(), Type.Number(), Type.Boolean()]), { description: "Query parameters, each by name." })),
     body: Type.Optional(Type.Unknown()),
     accountId: Type.Optional(Type.Integer()),
   }),
@@ -703,7 +704,7 @@ export const amazonApi = defineTool({
       }
       return out;
     };
-    const given = Object.fromEntries(Object.entries(a.query ?? {}).map(([k, v]) => [k, fill(String(v))]));
+    const given = Object.fromEntries(Object.entries(fromNamedValues(a.query) ?? {}).map(([k, v]) => [k, fill(String(v))]));
     const { path, query } = amazonRequest(fill(a.path), given, adapter.marketplace);
     const putSku = listingPutSku(a.method, path);
     if (putSku && !(await listingExists(adapter, path))) {

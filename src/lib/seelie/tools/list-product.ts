@@ -14,6 +14,7 @@ import { noAmazonListingText } from "./amazon-errors";
 import { allowedValuesFrom, entries, FamilyError, planFamily, refusalOf, sizeCodesFrom, skuOf, type Attrs, type ColourIn, type Listing, type PlannedListing, type SizeCode } from "./amazon-family";
 import { amazonAccount, amazonAdapter, amazonSkuOf } from "./catalogue";
 import { fetchPublic } from "./images";
+import { fromNamedValues, NamedValues } from "./named-values";
 import { createStoreProducts, enabled as storeEnabled, rehost } from "./store";
 import { defineTool, ToolError, type ToolContext } from "./types";
 import { accountsFor, plural, StringEnum } from "./util";
@@ -55,8 +56,8 @@ const params = Type.Object({
   where: Type.Optional(StringEnum(["both", "paribelle", "amazon"], { description: "Default both. amazon when the product is already on paribelle.in." })),
   like: Type.Optional(Type.String({ description: "An Amazon seller SKU of ours for a similar garment (amazon_listings): its product type and fixed facts (care, weight, country, exemption, manufacturer) are copied. Needed for Amazon." })),
   amazonFacts: Type.Optional(
-    Type.Record(Type.String(), Type.String(), {
-      description: "Amazon facts about this design, by Amazon attribute name, e.g. { pattern: 'Floral Print', neck: 'Round Neck' }: the ones Amazon's check asks for, from the photos and what the owner said, or a fixed fact that differs from `like`'s (a yes/no as 'true' or 'false', e.g. batteries_required: 'false').",
+    NamedValues(Type.String(), {
+      description: "Amazon facts about this design, each named by its Amazon attribute, e.g. pattern 'Floral Print', neck 'Round Neck': the ones Amazon's check asks for, from the photos and what the owner said, or a fixed fact that differs from `like`'s (a yes/no as 'true' or 'false', e.g. batteries_required 'false').",
     }),
   ),
   categoryNames: Type.Optional(Type.Array(Type.String(), { description: "paribelle.in categories (default Kurtis)." })),
@@ -75,7 +76,7 @@ type Params = {
   mrp?: number;
   where?: "both" | "paribelle" | "amazon";
   like?: string;
-  amazonFacts?: Record<string, string>;
+  amazonFacts?: { name: string; value: string }[];
   categoryNames?: string[];
   storeStatus?: "active" | "draft";
   hsnCode?: string;
@@ -151,7 +152,7 @@ async function planAmazon(a: Params, photoUrls: string[][], account: AmazonAccou
       mrp: a.mrp,
       colours: a.colours,
       photoUrls,
-      facts: a.amazonFacts,
+      facts: fromNamedValues(a.amazonFacts),
       template,
       parent,
       sizeCodes,
@@ -318,7 +319,7 @@ export const listProduct = defineTool({
             images: [...new Set(a.colours.flatMap((c) => c.photos))],
             categoryNames: a.categoryNames,
             hsnCode: a.hsnCode,
-            attributes: a.fabric ? { Fabric: a.fabric } : undefined,
+            attributes: a.fabric ? [{ name: "Fabric", value: a.fabric }] : undefined,
             variants: a.colours.flatMap((c) =>
               c.sizes.map((s) => ({
                 sku: skuOf(a.code, c.colour, s, a.colours.length > 1),

@@ -9,6 +9,7 @@ import { parseVariantTitle, sortSizes } from "@/lib/variant-title";
 
 import { STORE_VENDOR_ID, storeApiUrl, storeDocs, StoreError, storeFetch, type StoreMethod } from "../store";
 import { fetchImage, toJpeg } from "./images";
+import { fromNamedValues, NamedValues } from "./named-values";
 import { imageOf } from "./photo";
 import { missingProductText } from "./store-lookup";
 import { missingRouteText, routeLines } from "./store-routes";
@@ -528,7 +529,7 @@ const NewProduct = Type.Object({
   mrp: Type.Optional(Type.Number({ minimum: 1 })),
   stock: Type.Optional(Type.Integer({ minimum: 0 })),
   variants: Type.Optional(Type.Array(NewVariant, { maxItems: 200 })),
-  attributes: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Filterable facts, e.g. { Fabric: 'Cotton', Sleeve: 'Three-Quarter' }." })),
+  attributes: Type.Optional(NamedValues(Type.String(), { description: "Filterable facts, each by name, e.g. Fabric 'Cotton', Sleeve 'Three-Quarter'." })),
   hsnCode: Type.Optional(Type.String()),
 });
 
@@ -587,7 +588,9 @@ export async function createStoreProducts(list: NewProductT[], ctx: ToolContext)
         body.compareAtPrice = p.mrp ?? null;
         body.stockQuantity = p.stock ?? 0;
       }
-      if (p.attributes && Object.keys(p.attributes).length) body.attributes = p.attributes;
+      if (p.attributes && p.attributes.length > 0) {
+        body.attributes = fromNamedValues(p.attributes);
+      }
       try {
         const res = await call<StoreProduct>("POST", "/products", { body, signal: ctx.signal });
         created.push({ id: res.id, name: res.name, status: res.status, url: `https://paribelle.in/products/${res.slug}` });
@@ -947,7 +950,7 @@ export const storeApi = defineTool({
   parameters: Type.Object({
     method: StringEnum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
     path: Type.String(),
-    query: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Number(), Type.Boolean()]))),
+    query: Type.Optional(NamedValues(Type.Union([Type.String(), Type.Number(), Type.Boolean()]), { description: "Query parameters, each by name." })),
     body: Type.Optional(Type.Unknown()),
   }),
   kind: (a) => (a.method === "GET" ? "read" : "store"),
@@ -959,7 +962,7 @@ export const storeApi = defineTool({
       throw new ToolError("Sign-in and password routes aren't for Seelie.");
     }
     try {
-      return { data: await call(a.method, a.path, { query: a.query, body: a.body, signal: ctx.signal }) };
+      return { data: await call(a.method, a.path, { query: fromNamedValues(a.query), body: a.body, signal: ctx.signal }) };
     } catch (err) {
       throw await withRouteHint(err, a.path);
     }
