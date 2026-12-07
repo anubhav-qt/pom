@@ -58,6 +58,7 @@ services:
   # by their embeddings (reel_songs), as its Supabase copy does.
   db:
     image: pgvector/pgvector:pg17
+    cpu_shares: 512
     environment:
       POSTGRES_USER: paribelle
       POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD in infra/.env}"
@@ -85,6 +86,7 @@ services:
   # ThinkPad may serve, backs up, and runs the timed jobs. Healthy once both are bootstrapped.
   sync:
     image: ${SYNC_IMAGE:-ghcr.io/anubhav-qt/paribelle-sync:latest}
+    cpu_shares: 512
     environment:
       SHOP_LOCAL_URL: "postgres://paribelle:${DB_PASSWORD}@db:5432/shop"
       OMS_LOCAL_URL: "postgres://paribelle:${DB_PASSWORD}@db:5432/oms"
@@ -152,6 +154,7 @@ services:
   # One process: its live stock updates (socket.io) and rate limits keep state in memory.
   api:
     <<: *api
+    cpu_shares: 512
     depends_on:
       api-migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -163,6 +166,7 @@ services:
   web:
     <<: *next
     image: ${WEB_IMAGE:-ghcr.io/anubhav-qt/paribelle-web:latest}
+    cpu_shares: 512
     environment:
       PROCESSES: "${WEB_PROCESSES:-auto}"
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
@@ -183,6 +187,7 @@ services:
   oms:
     <<: *next
     image: ${OMS_IMAGE:-ghcr.io/anubhav-qt/pom:latest}
+    cpu_shares: 512
     # Seelie's photo edits (ffmpeg, the cut-out and upscaling models) run in here; videos render
     # in `render`. The cap keeps a heavy edit from taking the whole ThinkPad's memory: past it
     # the kernel stops ffmpeg or the models' process first (render.ts, models.ts), not the OMS
@@ -233,6 +238,7 @@ services:
   # it waits (unhealthy) instead of failing the whole stack's updates.
   cliproxy:
     image: ${CLIPROXY_IMAGE:-eceasy/cli-proxy-api:v8.0.10}
+    cpu_shares: 512
     entrypoint: ["sh", "-c"]
     command:
       - |
@@ -286,6 +292,7 @@ services:
     image: ${RENDER_IMAGE:-ghcr.io/anubhav-qt/pom-render:latest}
     network_mode: none
     init: true
+    cpu_shares: 512
     mem_limit: "${RENDER_MEM_LIMIT:-4g}"
     memswap_limit: "${RENDER_MEM_LIMIT:-4g}"
     cpus: "${RENDER_CPUS:-3}"
@@ -301,6 +308,7 @@ services:
   # that the Worker sends the request to Vercel or Render instead.
   gate:
     image: caddy:2
+    cpu_shares: 512
     environment:
       EDGE_KEY: "${EDGE_KEY}"
       API_HOST: api.paribelle.in
@@ -322,6 +330,7 @@ services:
   # ./.deploy; update.sh's path unit sees it and updates right away.
   hook:
     image: node:24-alpine
+    cpu_shares: 512
     command: ["node", "/hook.mjs"]
     environment:
       EDGE_KEY: "${EDGE_KEY}"
@@ -343,6 +352,7 @@ services:
   #   laptop.paribelle.in → HTTP gate:8080
   tunnel:
     image: cloudflare/cloudflared:latest
+    cpu_shares: 512
     command: ["tunnel", "--no-autoupdate", "run"]
     environment: { TUNNEL_TOKEN: "${TUNNEL_TOKEN:?set TUNNEL_TOKEN in infra/.env}" }
     depends_on:
