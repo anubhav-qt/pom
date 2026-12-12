@@ -21,7 +21,7 @@ it takes, its thinking and each tool's result. It asks before it changes anythin
 - Works the returns desk, order notes and Finance (profit per order, any marketplace, any period).
 - Edits products and stock, pushes stock to the marketplaces and plans restocks.
 - Checks and starts marketplace syncs, reads Amazon listings, maps the catalogue and calls SP-API.
-- Manages paribelle.in: lists, adds, edits and removes products, uploads photos, and finds Amazon items missing from the store.
+- Manages paribelle.in: lists, adds, edits and removes products, uploads photos, and finds Amazon items missing from the store. New listings always get the brand PariBelle.
 - Answers anything else with read-only SQL on the OMS database.
 
 **Makes videos**

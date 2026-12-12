@@ -11,6 +11,7 @@ import { STORE_VENDOR_ID, storeApiUrl, storeDocs, StoreError, storeFetch, type S
 import { fetchImage, toJpeg } from "./images";
 import { fromNamedValues, NamedValues } from "./named-values";
 import { imageOf } from "./photo";
+import { withStoreBrand } from "./store-brand";
 import { missingProductText } from "./store-lookup";
 import { missingRouteText, routeLines } from "./store-routes";
 import { defineTool, ToolError, type ToolContext } from "./types";
@@ -529,7 +530,9 @@ const NewProduct = Type.Object({
   mrp: Type.Optional(Type.Number({ minimum: 1 })),
   stock: Type.Optional(Type.Integer({ minimum: 0 })),
   variants: Type.Optional(Type.Array(NewVariant, { maxItems: 200 })),
-  attributes: Type.Optional(NamedValues(Type.String(), { description: "Filterable facts, each by name, e.g. Fabric 'Cotton', Sleeve 'Three-Quarter'." })),
+  attributes: Type.Optional(
+    NamedValues(Type.String(), { description: "Filterable facts, each by name, e.g. Fabric 'Cotton', Sleeve 'Three-Quarter'. The brand is always set to PariBelle for you." }),
+  ),
   hsnCode: Type.Optional(Type.String()),
 });
 
@@ -588,9 +591,8 @@ export async function createStoreProducts(list: NewProductT[], ctx: ToolContext)
         body.compareAtPrice = p.mrp ?? null;
         body.stockQuantity = p.stock ?? 0;
       }
-      if (p.attributes && p.attributes.length > 0) {
-        body.attributes = fromNamedValues(p.attributes);
-      }
+      // Every product is under our brand: the shop's Brand filter.
+      body.attributes = withStoreBrand(fromNamedValues(p.attributes ?? []));
       try {
         const res = await call<StoreProduct>("POST", "/products", { body, signal: ctx.signal });
         created.push({ id: res.id, name: res.name, status: res.status, url: `https://paribelle.in/products/${res.slug}` });
